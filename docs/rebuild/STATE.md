@@ -45,11 +45,12 @@
 | S19 | 2026-11-29 | 65d87f7 | ntfy relay: deploy/oracle/ntfy (deny-all server, pc write / phone read tokens, Caddy HTTPS on 130-210-5-183.sslip.io, install.sh, README); notify_ntfy.py non-blocking Bearer publisher with Shadow guard and retries; live_lab pushes Active, non-catch-up notes; 8 tests pass | Pass after 2 Claude fixes (wired into Lab.add_note with catch-up notes not pushed; README firewall steps corrected for this Oracle image, which uses iptables, not UFW) |
 | S20 | 2026-11-29 | c23b070 | PC HeartbeatPublisher (authenticated, every 60 s, gplm-heartbeat); Oracle watchdog.py + unit: one PC-silent alert after 3 missed beats in market hours on trading days, one back alert, forwards readiness alerts once; install.sh adds heartbeat/watchdog ACLs; 5 tests pass | Pass (no fixes; Claude wired the heartbeat into live_lab main) |
 | S21 | 2026-11-29 | 39ad129 | Session minute files published from reconciled bars only (corrections applied, per-minute provenance sidecar) once the session settles; CloudSync skips sessions covered by a verified complete stream file and logs it; golden-small test with 2 patched minutes; 2 tests pass | Pass after 1 Claude fix (switch-over: old-collector bars without provenance are accepted as legacy and pre-S21 complete stream files still count as covered, so nothing is re-downloaded; 4 older tests updated for settle-then-publish and verified coverage) |
-| S22 | 2026-11-29 | this commit | eventlog.py: SQLite WAL ledger with idempotency keys per SPECS, exact duplicates ignored, conflicts first-wins and logged, corrections as new versions, tail(since), compaction after 15:35 keeping 30 trading days of bars; 4 tests pass | Pass after 1 Claude fix (compaction now also trims plain bar events, which otherwise kept every minute forever; corrections, conflicts and audit stay) |
+| S22 | 2026-11-29 | e2abb41 | eventlog.py: SQLite WAL ledger with idempotency keys per SPECS, exact duplicates ignored, conflicts first-wins and logged, corrections as new versions, tail(since), compaction after 15:35 keeping 30 trading days of bars; 4 tests pass | Pass after 1 Claude fix (compaction now also trims plain bar events, which otherwise kept every minute forever; corrections, conflicts and audit stay) |
+| S23 | 2026-11-29 | this commit | supervisor.py: exactly receiver, engine, api, research; exponential back-off (cap 60 s, reset after 10 min healthy); exit 78 not restarted, needs_owner; status to the event log every 5 s; injectable clock/launcher; 4 tests pass | Pass after 1 Claude fix (children start with the supervisor's own interpreter, not the first python on PATH) |
 
 ## Next session
 
-S23
+S24
 
 ## Open issues
 
