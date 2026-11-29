@@ -1055,6 +1055,19 @@ def cmd_pending(args: argparse.Namespace) -> int:
             context.event_log.close()
 
 
+def cmd_agent(args: argparse.Namespace) -> int:
+    """Run one S30 MCP tool for a chat agent."""
+
+    from .agent_cli import main as agent_main
+
+    argv = [args.tool]
+    if args.json_args is not None:
+        argv.append(args.json_args)
+    if args.json:
+        argv.append("--json")
+    return agent_main(argv)
+
+
 def format_supervisor_status(
     snapshot: Mapping[str, Mapping[str, object]], *, now: datetime | None = None
 ) -> list[str]:
@@ -1637,6 +1650,9 @@ def build_parser() -> argparse.ArgumentParser:
     approve = add("approve", cmd_approve, "approve one pending API confirmation")
     approve.add_argument("confirmation_id")
     add("pending", cmd_pending, "list pending API confirmations")
+    agent = add("agent", cmd_agent, "run one narrow MCP tool for a chat agent")
+    agent.add_argument("tool")
+    agent.add_argument("json_args", nargs="?", help="tool arguments as one JSON object")
     add("app-status", cmd_app_status, "lock, live progress and latest runs")
     sy = add("symbols", cmd_symbols, "list the local universe")
     sy.add_argument("--all", action="store_true")
