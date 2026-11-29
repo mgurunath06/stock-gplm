@@ -49,6 +49,9 @@ INDEX_TS = {
 }
 
 
+AUTH_EXIT_CODE = 78  # EX_CONFIG; systemd RestartPreventExitStatus=78
+
+
 def now_ist() -> datetime:
     return datetime.now(IST)
 
@@ -611,7 +614,10 @@ def main() -> None:
     except SystemExit as exc:
         heartbeat.update(state="AUTH_FAILED", error=str(exc))
         write_atomic(heartbeat_path, heartbeat)
-        raise
+        log(str(exc))
+        # A rejected or missing session is fixed by token renewal, never by a restart: exit with a distinct
+        # code that gplm-collector.service lists in RestartPreventExitStatus, so systemd does not loop.
+        raise SystemExit(AUTH_EXIT_CODE) from exc
     log(f"session OK; {len(tokens)} symbols, missing={missing}")
     run_stream(
         api,

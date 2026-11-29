@@ -12,6 +12,8 @@ Environment="PYTHONPATH=/home/ubuntu/gplm-live:/home/ubuntu/StockGPLMDownloads/s
 ExecStart=/home/ubuntu/stock-gplm-venv/bin/python /home/ubuntu/gplm-live/live_collector.py
 Restart=on-failure
 RestartSec=10
+# exit 78 = Shoonya session missing/rejected: renew the token, then `sudo systemctl start gplm-market.target`
+RestartPreventExitStatus=78
 StandardOutput=journal
 StandardError=journal
 
