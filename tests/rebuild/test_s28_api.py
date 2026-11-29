@@ -18,7 +18,8 @@ TODAY = date(2026, 11, 29)
 
 class FakeLibrary:
     def __init__(self) -> None:
-        self.item = SimpleNamespace(version=3, state="Active")
+        self.item = SimpleNamespace(version=3, state="Active", doc={"name": "owner-ema"}, direction="long",
+                                    timeframes=["15m"], sha256="0" * 64)  # S37 list fields
 
     def load(self, record: bool = False):
         assert record is False

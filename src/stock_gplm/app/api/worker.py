@@ -58,7 +58,19 @@ class ApiWorker:
             if len(parts) >= 2:
                 strategy = strategy or parts[0]
                 version = version or parts[1]
-        return not (strategy and version and alerts_muted(self.event_log, strategy, version))
+        return not (strategy and version and (
+            alerts_muted(self.event_log, strategy, version) or not self._push_enabled(strategy)
+        ))
+
+    def _push_enabled(self, strategy_id: str) -> bool:
+        enabled = True
+        for event in self.event_log.tail(0):
+            payload = event.payload.get("payload")
+            if (event.kind == "note" and isinstance(payload, Mapping)
+                    and payload.get("record_type") == "strategy_alert_setting"
+                    and str(payload.get("strategy_id", "")) == strategy_id):
+                enabled = bool(payload.get("enabled", False))
+        return enabled
 
     def _read_cursor(self) -> int:
         try:

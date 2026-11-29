@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM API", "version": "1.3.0"},
+  "info": {"title": "Stock GPLM API", "version": "1.4.0"},
   "servers": [{"url": "http://127.0.0.1:8766"}],
   "components": {
     "securitySchemes": {
@@ -44,6 +44,7 @@
   "paths": {
     "/docs": {"get": {"summary": "Static API documentation", "security": [], "responses": {"200": {"description": "HTML documentation"}}}},
     "/openapi.json": {"get": {"summary": "This OpenAPI contract", "security": [], "responses": {"200": {"description": "OpenAPI JSON"}}}},
+    "/app/strategies": {"get": {"summary": "Authenticated self-contained Strategies page", "responses": {"200": {"description": "Strategies HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/health": {"get": {"summary": "API and event-ledger health", "responses": {"200": {"description": "Healthy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/signals": {"get": {"summary": "Today's signals", "parameters": [
       {"name": "tf", "in": "query", "schema": {"type": "string"}},
@@ -88,6 +89,10 @@
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
     ], "responses": {"202": {"description": "Confirmation requested"}}}},
+    "/api/v1/strategies/{id}/alerts": {"post": {"summary": "Request a confirmed per-strategy push-alert change; enable is Active-only", "parameters": [
+      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
+    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["enabled", "reason"], "properties": {"enabled": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Invalid request or non-Active enable refused"}}}},
     "/api/v1/signals/{key}/took": {"post": {"summary": "Record that the owner took a signal", "responses": {"200": {"description": "Journaled once"}}}},
     "/api/v1/signals/{key}/skip": {"post": {"summary": "Record that the owner skipped a signal", "responses": {"200": {"description": "Journaled once"}}}},
     "/api/v1/drift/{strategy}/{version}/approve-recovery": {"post": {"summary": "Request confirmed drift recovery approval", "responses": {"202": {"description": "Confirmation requested"}}}},

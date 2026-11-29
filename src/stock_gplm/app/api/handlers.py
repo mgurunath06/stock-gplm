@@ -29,6 +29,7 @@ _STOCK_PATH = re.compile(r"^/api/v1/stocks/([^/]+)$")
 _STRATEGY_PATH = re.compile(r"^/api/v1/strategies/([^/]+)$")
 _STRATEGY_VERSIONS_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/versions$")
 _STRATEGY_STATE_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/state$")
+_STRATEGY_ALERTS_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/alerts$")
 _SIGNAL_ACTION_PATH = re.compile(r"^/api/v1/signals/([^/]+)/(took|skip)$")
 _DRIFT_APPROVAL_PATH = re.compile(r"^/api/v1/drift/([^/]+)/([^/]+)/approve-recovery$")
 _PROCESS_ACTION_PATH = re.compile(r"^/api/v1/processes/([^/]+)/(restart|stop|start)$")
@@ -78,13 +79,19 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     device_id = _device_identity(headers, context.token_store)
     if action_token and confirmation_match and _valid_action_token(context, confirmation_match.group(1), action_token):
         device_id = "ntfy-action"
-    if path.startswith("/api/") and device_id is None:
+    protected = path.startswith("/api/") or path.startswith("/app/")
+    if protected and device_id is None:
         return _json(401, {"error": "unauthorized"}, {"WWW-Authenticate": "Bearer"})
-    if path.startswith("/api/") and headers.get("origin") and not _origin_allowed(headers, context):
+    if protected and headers.get("origin") and not _origin_allowed(headers, context):
         response = _json(403, {"error": "foreign_origin"})
         if method == "POST":
             _audit(context, str(device_id), "browser_write", {"path": path}, "rejected", response)
         return response
+
+    if path == "/app/strategies":
+        if method != "GET":
+            return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
+        return _static_page("strategies.html")
     if method == "POST" and headers.get("origin"):
         expected = context.csrf_tokens.get(str(device_id), "")
         if not expected or not hmac.compare_digest(headers.get("x-csrf-token", ""), expected):
@@ -200,6 +207,7 @@ def strategies(context: ApiContext) -> Response:
             key = (str(payload.get("strategy_id", payload.get("strategy", ""))),
                    str(payload.get("strategy_version", payload.get("version", ""))))
             outcomes.setdefault(key, []).append(payload)
+    recommendation_by_id = {item.strategy_id: item.as_dict() for item in _current_recommendations(context)}
     rows = []
     for strategy_id, strategy in sorted(inventory.strategies.items()):
         state_row = saved.get(strategy_id) or {}
@@ -208,10 +216,16 @@ def strategies(context: ApiContext) -> Response:
         paper = outcomes.get((strategy_id, version), [])
         rows.append({
             "id": strategy_id,
+            "name": str(strategy.doc.get("name", strategy_id)),
+            "side": strategy.direction,
+            "timeframes": strategy.timeframes,
+            "scope": _strategy_scope(strategy.doc),
             "state": strategy.state,
             "version": strategy.version,
             "last_transition": transitions[-1] if transitions else None,
             "drift_alerts_muted": alerts_muted(context.event_log, strategy_id, version),
+            "alert_push_enabled": _alert_push_enabled(context, strategy_id, strategy.state),
+            "recommendation": recommendation_by_id.get(strategy_id),
             "paper": {
                 "closed": len(paper),
                 "average_net_return_pct": _average(paper, "net_return_pct"),
@@ -239,7 +253,26 @@ def strategy_versions(context: ApiContext, strategy_id: str) -> Response:
             "last_transition": transitions[-1] if transitions else None,
             "definition": strategy.doc,
         })
-    return _json(200, {"id": strategy_id, "versions": rows})
+    current = versions[-1]
+    gate_rows = [row for row in _campaign_ledger(context).rows()
+                 if str(row.get("strategy_id", "")) == strategy_id]
+    recommendation = next((item.as_dict() for item in _current_recommendations(context)
+                           if item.strategy_id == strategy_id), None)
+    return _json(200, {
+        "id": strategy_id,
+        "name": str(current.doc.get("name", strategy_id)),
+        "side": current.direction,
+        "timeframes": current.timeframes,
+        "scope": _strategy_scope(current.doc),
+        "state": current.state,
+        "alert_push_enabled": _alert_push_enabled(context, strategy_id, current.state),
+        "definition_words": _definition_words(current.doc),
+        "definition": current.doc,
+        "versions": rows,
+        "history": list(state_row.get("transitions") or []),
+        "gate_rows": gate_rows,
+        "recommendation": recommendation,
+    })
 
 
 def recommendations(context: ApiContext) -> Response:
@@ -377,6 +410,28 @@ def _handle_write(
                 action = "strategy_state"
                 args = {"strategy_id": unquote(match.group(1)), "to_state": body.get("to_state"),
                         "reason": body.get("reason", "")}
+            match = _STRATEGY_ALERTS_PATH.fullmatch(path)
+            if match:
+                strategy_id = unquote(match.group(1))
+                strategy = context.strategy_library.load(record=False).strategies.get(strategy_id)
+                enabled = body.get("enabled")
+                reason = str(body.get("reason", "")).strip()
+                if strategy is None:
+                    response = _json(404, {"error": f"unknown strategy {strategy_id}"})
+                    action = None
+                elif not isinstance(enabled, bool):
+                    response = _json(400, {"error": "enabled must be true or false"})
+                    action = None
+                elif not reason:
+                    response = _json(400, {"error": "reason is required"})
+                    action = None
+                elif enabled and strategy.state != "Active":
+                    response = _json(400, {"error": "only Active strategies can enable pushes"})
+                    action = None
+                else:
+                    action = "strategy_alerts"
+                    args = {"strategy_id": strategy_id, "version": strategy.version,
+                            "enabled": enabled, "reason": reason}
             match = _DRIFT_APPROVAL_PATH.fullmatch(path)
             if match:
                 action = "approve_recovery"
@@ -405,13 +460,13 @@ def _handle_write(
                     action = "apply_recommendation"
                     args = {"strategy_id": item.strategy_id, "version": item.version,
                             "badge": item.badge, "target_state": item.target_state,
-                            "reasons": list(item.reasons)}
+                            "reasons": list(item.reasons), "owner_reason": str(body.get("reason", "")).strip()}
             if action is None:
                 read_only = path in {"/api/v1/health", "/api/v1/signals", "/api/v1/processes",
                                      "/api/v1/why", "/api/v1/events", "/api/v1/recommendations"} \
                     or bool(_STOCK_PATH.fullmatch(path)) \
                     or bool(_STRATEGY_PATH.fullmatch(path))
-                if not _RECOMMENDATION_APPLY_PATH.fullmatch(path):
+                if not _RECOMMENDATION_APPLY_PATH.fullmatch(path) and not _STRATEGY_ALERTS_PATH.fullmatch(path):
                     response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
                                 else _json(404, {"error": "not_found"}))
                     _audit(context, device_id, "unknown_write", {"path": path}, "rejected", response)
@@ -567,16 +622,34 @@ def _execute_confirmation(context: ApiContext, action: str, args: Mapping[str, A
             return _json(200, {"ok": True, "status": snapshot})
         if action == "apply_recommendation":
             effective = _now(context).astimezone(IST).replace(second=0, microsecond=0) + timedelta(minutes=1)
+            reasons = [str(item) for item in args.get("reasons", ())]
+            if str(args.get("owner_reason", "")).strip():
+                reasons.append(f"Owner reason: {str(args['owner_reason']).strip()}")
             record = context.strategy_library.transition(
                 str(args["strategy_id"]),
                 str(args["target_state"]),
                 effective_from_bar=effective.isoformat(timespec="minutes"),
                 actor="recommender",
-                reason="; ".join(str(item) for item in args.get("reasons", ())),
+                reason="; ".join(reasons),
                 version=int(args["version"]),
             )
             return _json(200, {"ok": True, "recommendation": args.get("badge"),
                                "transition": record.as_dict()})
+        if action == "strategy_alerts":
+            strategy_id = str(args["strategy_id"])
+            strategy = context.strategy_library.load(record=False).strategies.get(strategy_id)
+            enabled = bool(args.get("enabled"))
+            if strategy is None:
+                return _json(404, {"ok": False, "error": f"unknown strategy {strategy_id}"})
+            if enabled and strategy.state != "Active":
+                return _json(400, {"ok": False, "error": "only Active strategies can enable pushes"})
+            context.event_log.append_note(
+                f"strategy-alert-setting|{strategy_id}|{secrets.token_urlsafe(8)}",
+                {"record_type": "strategy_alert_setting", "strategy_id": strategy_id,
+                 "version": int(args["version"]), "enabled": enabled,
+                 "reason": str(args.get("reason", "")), "actor": "owner"},
+            )
+            return _json(200, {"ok": True, "strategy_id": strategy_id, "enabled": enabled})
     except (KeyError, PermissionError, ValueError, StrategyConfigError) as exc:
         return _json(400, {"ok": False, "error": str(exc)})
     except Exception as exc:  # the supervisor client exposes a RuntimeError subclass
@@ -594,7 +667,7 @@ def _recorded_recommendation_evidence(context: ApiContext) -> list[dict[str, Any
     """Join the immutable gate ledger with paper/drift events for API reads."""
 
     inventory = context.strategy_library.load(record=False)
-    ledger = CampaignLedger(context.strategy_library.writable.parent)
+    ledger = _campaign_ledger(context)
     gate_rows = ledger.rows()
     verdicts = ledger.verdicts()
     events = context.event_log.tail(0)
@@ -799,6 +872,46 @@ def _average(rows: list[Mapping[str, Any]], field: str) -> float | None:
     return None if not values else round(sum(values) / len(values), 8)
 
 
+def _strategy_scope(definition: Mapping[str, Any]) -> dict[str, Any]:
+    applicability = definition.get("applicability") or {}
+    if not isinstance(applicability, Mapping):
+        applicability = {}
+    return {"symbols": applicability.get("symbols", "*"), "groups": applicability.get("groups", [])}
+
+
+def _definition_words(definition: Mapping[str, Any]) -> dict[str, str]:
+    try:
+        from ..text_screener import rule_to_words
+
+        entry = rule_to_words(str(definition.get("entry", "")))
+        exit_rule = str((definition.get("exit") or {}).get("when", ""))
+        exit_words = rule_to_words(exit_rule) if exit_rule else "Exit uses the configured stop, target and time rules."
+        return {"entry": str(entry), "exit": str(exit_words)}
+    except (ImportError, TypeError, ValueError):
+        return {"entry": str(definition.get("entry", "")),
+                "exit": str((definition.get("exit") or {}).get("when", "Configured exit rules"))}
+
+
+def _campaign_ledger(context: ApiContext) -> CampaignLedger:
+    """The campaign ledger lives in the app home beside the writable strategy store."""
+    writable = getattr(context.strategy_library, "writable", None)
+    # No store (test doubles): a ledger path that does not exist reads as an empty family.
+    return CampaignLedger(Path(writable).parent if writable is not None else Path(".no-campaign-ledger"))
+
+
+def _alert_push_enabled(context: ApiContext, strategy_id: str, state: str) -> bool:
+    if state != "Active":
+        return False
+    enabled = True
+    for event in context.event_log.tail(0):
+        payload = _inner(event)
+        if (event.kind == "note" and isinstance(payload, Mapping)
+                and payload.get("record_type") == "strategy_alert_setting"
+                and str(payload.get("strategy_id", "")) == strategy_id):
+            enabled = bool(payload.get("enabled", False))
+    return enabled
+
+
 def _event(event: Event) -> dict[str, Any]:
     return {"seq": event.seq, "kind": event.kind, "created_at": event.created_at, "payload": event.payload}
 
@@ -811,6 +924,18 @@ def _json(status: int, body: Any, extra: Mapping[str, str] | None = None) -> Res
 
 def _openapi_path() -> Path:
     return Path(__file__).with_name("openapi.json")
+
+
+def _static_page(name: str) -> Response:
+    if name not in {"strategies.html"}:
+        return _json(404, {"error": "not_found"})
+    path = Path(__file__).parent.parent / "static" / name
+    try:
+        body = path.read_bytes()
+    except FileNotFoundError:
+        return _json(404, {"error": "not_found"})
+    return 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+                 "X-Content-Type-Options": "nosniff"}, body
 
 
 def _docs_html() -> bytes:
