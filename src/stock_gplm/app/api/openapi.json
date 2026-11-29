@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM API", "version": "1.5.0"},
+  "info": {"title": "Stock GPLM API", "version": "1.6.0"},
   "servers": [{"url": "http://127.0.0.1:8766"}],
   "components": {
     "securitySchemes": {
@@ -23,6 +23,14 @@
         "symbol": {"type": "string"}, "latest_candles": {"type": "array", "items": {"type": "object"}},
         "signals": {"type": "array", "items": {"type": "object"}}, "fires": {"type": "array", "items": {"type": "object"}},
         "paper_trades": {"type": "array", "items": {"type": "object"}}
+      }},
+      "StockBars": {"type": "object", "required": ["symbol", "timeframe", "candles", "trust"], "properties": {
+        "symbol": {"type": "string"}, "timeframe": {"type": "string"}, "trust": {"type": "object"},
+        "candles": {"type": "array", "items": {"type": "object", "required": ["time", "open", "high", "low", "close", "volume", "ema13", "ema20", "ema200"]}}
+      }},
+      "StockFires": {"type": "object", "required": ["symbol", "fires", "open_plan", "timeline"], "properties": {
+        "symbol": {"type": "string"}, "fires": {"type": "array", "items": {"type": "object"}},
+        "open_plan": {"type": ["object", "null"]}, "timeline": {"type": "array", "items": {"type": "object"}}
       }},
       "Strategies": {"type": "object", "required": ["strategies"], "properties": {"strategies": {"type": "array", "items": {"type": "object", "required": ["id", "state", "version", "last_transition", "drift_alerts_muted", "paper"]}}}},
       "StrategyVersion": {"type": "object", "required": ["id", "version", "definition_sha256", "state", "definition"], "properties": {
@@ -52,6 +60,7 @@
     "/openapi.json": {"get": {"summary": "This OpenAPI contract", "security": [], "responses": {"200": {"description": "OpenAPI JSON"}}}},
     "/app/strategies": {"get": {"summary": "Authenticated self-contained Strategies page", "responses": {"200": {"description": "Strategies HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/app/today": {"get": {"summary": "Authenticated self-contained Today page", "responses": {"200": {"description": "Today HTML"}, "401": {"description": "Unknown or revoked token"}}}},
+    "/app/stock": {"get": {"summary": "Authenticated self-contained stock page", "responses": {"200": {"description": "Stock HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/health": {"get": {"summary": "API and event-ledger health", "responses": {"200": {"description": "Healthy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/today": {"get": {"summary": "Local-only Today dashboard data", "parameters": [
       {"name": "watchlist", "in": "query", "schema": {"enum": ["nifty200", "nifty50", "my", "fno"], "default": "nifty200"}},
@@ -68,6 +77,13 @@
     "/api/v1/stocks/{symbol}": {"get": {"summary": "Stock candles, signals, fires, and paper trades", "parameters": [
       {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}}
     ], "responses": {"200": {"description": "Stock detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Stock"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/stocks/{symbol}/bars": {"get": {"summary": "Local corrected candles with shared-engine EMAs", "parameters": [
+      {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}},
+      {"name": "tf", "in": "query", "required": true, "schema": {"type": "string"}}
+    ], "responses": {"200": {"description": "Chart candles", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StockBars"}}}}, "404": {"description": "Unknown symbol"}}}},
+    "/api/v1/stocks/{symbol}/fires": {"get": {"summary": "Every Active and Shadow fire with paper net R", "parameters": [
+      {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}}
+    ], "responses": {"200": {"description": "Stock fires", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StockFires"}}}}, "404": {"description": "Unknown symbol"}}}},
     "/api/v1/strategies": {
       "get": {"summary": "Strategy lifecycle, drift, and paper summary", "responses": {"200": {"description": "Strategy list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Strategies"}}}}, "401": {"description": "Unknown or revoked token"}}},
       "post": {"summary": "Create immutable strategy version 1 in Draft", "parameters": [{"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}}, "responses": {"201": {"description": "Draft strategy created"}, "400": {"description": "Invalid strategy"}, "401": {"description": "Unknown or revoked token"}}}

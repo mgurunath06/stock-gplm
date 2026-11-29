@@ -14,18 +14,23 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
+import numpy as np
+
 from ..drift import alerts_muted, approve_recovery
 from ..eventlog import Event, EventLog
 from ..gate_stats import CampaignLedger
 from ..live_lab import strategy_transition_response
 from ..recommend import Recommendation, recommend_all
 from ..strategy_library import StrategyConfigError, StrategyLibrary
+from .. import strategy_dsl
 from .auth import TokenStore
 
 
 IST = ZoneInfo("Asia/Kolkata")
 JSON_HEADERS = {"Content-Type": "application/json; charset=utf-8"}
 _STOCK_PATH = re.compile(r"^/api/v1/stocks/([^/]+)$")
+_STOCK_BARS_PATH = re.compile(r"^/api/v1/stocks/([^/]+)/bars$")
+_STOCK_FIRES_PATH = re.compile(r"^/api/v1/stocks/([^/]+)/fires$")
 _STRATEGY_PATH = re.compile(r"^/api/v1/strategies/([^/]+)$")
 _STRATEGY_VERSIONS_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/versions$")
 _STRATEGY_STATE_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/state$")
@@ -89,7 +94,7 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
             _audit(context, str(device_id), "browser_write", {"path": path}, "rejected", response)
         return response
 
-    if path in {"/app/strategies", "/app/today"}:
+    if path in {"/app/strategies", "/app/today", "/app/stock"}:
         if method != "GET":
             return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
         return _static_page(f"{path.rsplit('/', 1)[-1]}.html")
@@ -128,6 +133,12 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return today(context, query)
     if path == "/api/v1/signals":
         return signals(context, query)
+    match = _STOCK_BARS_PATH.fullmatch(path)
+    if match:
+        return stock_bars(context, match.group(1), query)
+    match = _STOCK_FIRES_PATH.fullmatch(path)
+    if match:
+        return stock_fires(context, match.group(1))
     match = _STOCK_PATH.fullmatch(path)
     if match:
         return stock(context, match.group(1))
@@ -270,6 +281,208 @@ def stock(context: ApiContext, raw_symbol: str) -> Response:
         "fires": fires,
         "paper_trades": paper_trades,
     })
+
+
+def stock_bars(context: ApiContext, raw_symbol: str, query: Mapping[str, str]) -> Response:
+    """Return corrected local candles and the engine's exact EMA convention."""
+
+    symbol = raw_symbol.upper().removesuffix("-EQ")
+    timeframe = query.get("tf", "15m").strip() or "15m"
+    by_time: dict[str, dict[str, Any]] = {}
+    minute_rows: dict[str, dict[str, Any]] = {}
+    found_symbol = False
+    all_events = context.event_log.tail(0)
+    for event in all_events:
+        payload = _inner(event)
+        if isinstance(payload, Mapping) and _symbol(payload) == symbol:
+            found_symbol = True
+        if event.kind not in {"bar", "bar_correction"}:
+            continue
+        field = "bar" if event.kind == "bar" else "after"
+        bar = event.payload.get(field)
+        if not isinstance(bar, Mapping) or _symbol(bar) != symbol:
+            continue
+        found_symbol = True
+        stamp = str(bar.get("minute_start", bar.get("t", "")))
+        bar_timeframe = str(bar.get("timeframe", "1m"))
+        if stamp and bar_timeframe == "1m":
+            minute_rows[stamp] = dict(bar)
+        if stamp and bar_timeframe == timeframe:
+            by_time[stamp] = dict(bar)
+    if not found_symbol:
+        return _json(404, {"error": "unknown_symbol", "symbol": symbol})
+
+    rows = [by_time[key] for key in sorted(by_time)]
+    if not rows and timeframe != "1m":
+        rows = _aggregate_chart_bars([minute_rows[key] for key in sorted(minute_rows)], timeframe)
+    closes = np.asarray([float(row.get("close", row.get("c"))) for row in rows], dtype=float)
+    values = {period: strategy_dsl.ema(closes, period) for period in (13, 20, 200)}
+    candles: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        candle = {
+            "time": str(row.get("minute_start", row.get("t", ""))),
+            "open": float(row.get("open", row.get("o"))),
+            "high": float(row.get("high", row.get("h"))),
+            "low": float(row.get("low", row.get("l"))),
+            "close": float(row.get("close", row.get("c"))),
+            "volume": float(row.get("volume", row.get("v", 0.0)) or 0.0),
+        }
+        for period, series in values.items():
+            value = float(series[index])
+            candle[f"ema{period}"] = round(value, 8) if np.isfinite(value) else None
+        candles.append(candle)
+    return _json(200, {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "candles": candles,
+        "trust": _stock_trust(all_events, candles, timeframe, _now(context).astimezone(IST)),
+    })
+
+
+def stock_fires(context: ApiContext, raw_symbol: str) -> Response:
+    """Return every locally recorded Active/Shadow fire and its paper outcome."""
+
+    symbol = raw_symbol.upper().removesuffix("-EQ")
+    events = context.event_log.tail(0)
+    found_symbol = False
+    outcomes: dict[str, Mapping[str, Any]] = {}
+    for event in events:
+        payload = _inner(event)
+        if isinstance(payload, Mapping) and _symbol(payload) == symbol:
+            found_symbol = True
+        if event.kind == "outcome" and isinstance(payload, Mapping):
+            key = str(event.payload.get("key", payload.get("key", "")))
+            if key:
+                outcomes[key] = payload
+    if not found_symbol:
+        return _json(404, {"error": "unknown_symbol", "symbol": symbol})
+
+    state_by_strategy = _strategy_states(context)
+    fires: list[dict[str, Any]] = []
+    for event in events:
+        payload = _inner(event)
+        if event.kind != "alert" or not isinstance(payload, Mapping) or _symbol(payload) != symbol:
+            continue
+        strategy = str(payload.get("strategy_id", payload.get("strategy", "")))
+        state = str(payload.get("strategy_state", payload.get("state", state_by_strategy.get(strategy, ""))))
+        if state and state not in {"Active", "Shadow"}:
+            continue
+        key = str(event.payload.get("key", payload.get("key", "")))
+        outcome = outcomes.get(key, {})
+        row = {"seq": event.seq, "key": key, **dict(payload)}
+        row["strategy"] = strategy
+        row["state"] = state or "Active"
+        row["side"] = _side_name(payload.get("direction", payload.get("side", "long")))
+        row["time"] = str(payload.get("bar_time", payload.get("entry_time", event.created_at)))
+        row["net_r"] = outcome.get("r_multiple", outcome.get("net_r", payload.get("net_r")))
+        row["outcome"] = outcome.get("exit_reason", outcome.get("reason", outcome.get(
+            "status", "Open" if not outcome else "Closed")))
+        fires.append(row)
+    fires.sort(key=lambda row: (str(row.get("time", "")), int(row.get("seq", 0))))
+    return _json(200, {
+        "symbol": symbol,
+        "fires": fires,
+        "open_plan": _open_plan(fires, outcomes),
+        "timeline": [{"time": row["time"], "strategy": row["strategy"], "state": row["state"],
+                      "side": row["side"], "outcome": row["outcome"]} for row in fires],
+    })
+
+
+def _strategy_states(context: ApiContext) -> dict[str, str]:
+    try:
+        inventory = context.strategy_library.load(record=False)
+        return {strategy_id: str(strategy.state) for strategy_id, strategy in inventory.strategies.items()}
+    except (AttributeError, OSError, TypeError, ValueError):
+        return {}
+
+
+def _open_plan(fires: list[dict[str, Any]], outcomes: Mapping[str, Mapping[str, Any]]) -> dict[str, Any] | None:
+    for row in reversed(fires):
+        if str(row.get("key", "")) in outcomes:
+            continue
+        entry = row.get("entry", row.get("entry_price"))
+        stop = row.get("stop", row.get("stop_price"))
+        target = row.get("target", row.get("target_price"))
+        if entry is None or stop is None or target is None:
+            continue
+        entry_value, stop_value, target_value = float(entry), float(stop), float(target)
+        risk = abs(entry_value - stop_value)
+        reward = abs(target_value - entry_value)
+        return {
+            "strategy": row.get("strategy"), "state": row.get("state"), "side": row.get("side"),
+            "entry": entry_value, "stop": stop_value, "target": target_value,
+            "r": round(reward / risk, 4) if risk else None,
+            "size_hint": f"Risk budget ÷ ₹{risk:.2f} per share" if risk else "No valid risk distance",
+            "source": "entry_levels",
+        }
+    return None
+
+
+def _aggregate_chart_bars(rows: list[dict[str, Any]], timeframe: str) -> list[dict[str, Any]]:
+    minute_match = re.fullmatch(r"(5|15|30|60)m", timeframe)
+    if not minute_match and timeframe not in {"1d", "1w"}:
+        return []
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        try:
+            stamp = _parse_time(row.get("minute_start", row.get("t"))).astimezone(IST)
+        except (TypeError, ValueError):
+            continue
+        if minute_match:
+            size = int(minute_match.group(1))
+            session_start = stamp.replace(hour=9, minute=15, second=0, microsecond=0)
+            offset = max(0, int((stamp - session_start).total_seconds() // 60))
+            bucket_start = session_start + timedelta(minutes=(offset // size) * size)
+            key = bucket_start.isoformat()
+        elif timeframe == "1d":
+            key = stamp.date().isoformat()
+        else:
+            key = (stamp.date() - timedelta(days=stamp.weekday())).isoformat()
+        buckets.setdefault(key, []).append(row)
+    answer: list[dict[str, Any]] = []
+    for key in sorted(buckets):
+        group = buckets[key]
+        answer.append({
+            "symbol": _symbol(group[0]), "timeframe": timeframe, "minute_start": key,
+            "open": float(group[0].get("open", group[0].get("o"))),
+            "high": max(float(row.get("high", row.get("h"))) for row in group),
+            "low": min(float(row.get("low", row.get("l"))) for row in group),
+            "close": float(group[-1].get("close", group[-1].get("c"))),
+            "volume": sum(float(row.get("volume", row.get("v", 0.0)) or 0.0) for row in group),
+        })
+    return answer
+
+
+def _stock_trust(events: Iterable[Event], candles: list[dict[str, Any]], timeframe: str,
+                 now: datetime) -> dict[str, Any]:
+    event_rows = list(events)
+    readiness = _readiness_summary(event_rows)
+    parity: bool | None = None
+    for event in reversed(event_rows):
+        payload = _inner(event)
+        if not isinstance(payload, Mapping):
+            continue
+        if event.kind == "parity" or payload.get("record_type") == "parity":
+            parity = bool(payload.get("ok", payload.get("match", False)))
+            break
+    last_bar = candles[-1]["time"] if candles else None
+    fresh = False
+    if last_bar:
+        try:
+            stamp = _parse_time(last_bar).astimezone(IST)
+            allowance = {"1d": timedelta(days=2), "1w": timedelta(days=10)}.get(timeframe)
+            if allowance is None:
+                minutes = int(timeframe.removesuffix("m")) if timeframe.removesuffix("m").isdigit() else 1
+                allowance = timedelta(minutes=minutes * 2 + 5)
+            fresh = now - stamp <= allowance
+        except (TypeError, ValueError):
+            fresh = False
+    return {
+        "data_fresh": fresh,
+        "last_bar": candles[-1]["time"] if candles else None,
+        "parity_ok": parity,
+        "readiness": readiness,
+    }
 
 
 def strategies(context: ApiContext) -> Response:
@@ -1195,7 +1408,7 @@ def _openapi_path() -> Path:
 
 
 def _static_page(name: str) -> Response:
-    if name not in {"strategies.html", "today.html"}:
+    if name not in {"strategies.html", "today.html", "stock.html"}:
         return _json(404, {"error": "not_found"})
     path = Path(__file__).parent.parent / "static" / name
     try:
@@ -1213,4 +1426,5 @@ def _docs_html() -> bytes:
 <pre id=\"spec\">Loading...</pre><script>fetch('/openapi.json').then(r=>r.json()).then(x=>spec.textContent=JSON.stringify(x,null,2)).catch(e=>spec.textContent=e)</script></body></html>"""
 
 
-__all__ = ["ApiContext", "Response", "events", "filter_today_signals", "handle", "today"]
+__all__ = ["ApiContext", "Response", "events", "filter_today_signals", "handle", "stock_bars",
+           "stock_fires", "today"]
