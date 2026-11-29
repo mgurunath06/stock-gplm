@@ -192,4 +192,8 @@ def test_illegal_transition_reason_and_process_confirmation(tmp_path: Path) -> N
     _status, pending = request(context, "POST", "/api/v1/processes/api/restart")
     assert not supervisor.calls
     assert request(context, "POST", f"/api/v1/confirmations/{pending['confirmation_id']}/confirm")[0] == 200
+    # S37c: restarting the api answers first; the server runs the restart after the response.
+    assert not supervisor.calls
+    while context.after_response:
+        context.after_response.pop(0)()
     assert supervisor.calls == [("restart", "api")]

@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM API", "version": "1.6.0"},
+  "info": {"title": "Stock GPLM API", "version": "1.7.0"},
   "servers": [{"url": "http://127.0.0.1:8766"}],
   "components": {
     "securitySchemes": {
@@ -11,7 +11,10 @@
       "Event": {"type": "object", "required": ["seq", "kind", "created_at", "payload"], "properties": {
         "seq": {"type": "integer"}, "kind": {"type": "string"}, "created_at": {"type": "string"}, "payload": {"type": "object"}
       }},
-      "Health": {"type": "object", "required": ["status", "last_event_seq"], "properties": {"status": {"const": "ok"}, "last_event_seq": {"type": "integer"}}},
+      "Health": {"type": "object", "required": ["status", "last_event_seq", "readiness", "storage", "processes", "collector"], "properties": {
+        "status": {"const": "ok"}, "last_event_seq": {"type": "integer"}, "readiness": {"type": "object"},
+        "storage": {"type": "object"}, "processes": {"type": "array", "items": {"type": "object"}}, "collector": {"type": "object"}
+      }},
       "Signals": {"type": "object", "required": ["date", "signals"], "properties": {"date": {"type": "string", "format": "date"}, "signals": {"type": "array", "items": {"type": "object"}}}},
       "Today": {"type": "object", "required": ["date", "readiness", "watchlists", "indices", "breadth", "sectors", "signals", "decisions", "numbers"], "properties": {
         "date": {"type": "string", "format": "date"}, "readiness": {"type": "object"}, "watchlists": {"type": "object"},
@@ -61,7 +64,8 @@
     "/app/strategies": {"get": {"summary": "Authenticated self-contained Strategies page", "responses": {"200": {"description": "Strategies HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/app/today": {"get": {"summary": "Authenticated self-contained Today page", "responses": {"200": {"description": "Today HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/app/stock": {"get": {"summary": "Authenticated self-contained stock page", "responses": {"200": {"description": "Stock HTML"}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/health": {"get": {"summary": "API and event-ledger health", "responses": {"200": {"description": "Healthy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/app/health": {"get": {"summary": "Authenticated self-contained system health page", "responses": {"200": {"description": "Health HTML"}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/health": {"get": {"summary": "Local readiness history, storage, processes and Oracle collector health", "responses": {"200": {"description": "Healthy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/today": {"get": {"summary": "Local-only Today dashboard data", "parameters": [
       {"name": "watchlist", "in": "query", "schema": {"enum": ["nifty200", "nifty50", "my", "fno"], "default": "nifty200"}},
       {"name": "symbols", "in": "query", "schema": {"type": "string"}},
@@ -101,8 +105,11 @@
       {"name": "bar", "in": "query", "schema": {"type": "string"}}
     ], "responses": {"200": {"description": "Decision trace", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Why"}}}}, "400": {"description": "Missing query"}, "404": {"description": "Trace not found"}}}},
     "/api/v1/events": {"get": {"summary": "Server-Sent Events after a ledger sequence", "parameters": [
-      {"name": "since", "in": "query", "schema": {"type": "integer", "minimum": 0, "default": 0}}
-    ], "responses": {"200": {"description": "SSE stream", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "400": {"description": "Invalid sequence"}}}},
+      {"name": "since", "in": "query", "schema": {"type": "integer", "minimum": 0, "default": 0}},
+      {"name": "page", "in": "query", "description": "Enables newest-first JSON paging", "schema": {"type": "integer", "minimum": 1}},
+      {"name": "page_size", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
+      {"name": "kind", "in": "query", "schema": {"type": "string"}}
+    ], "responses": {"200": {"description": "SSE stream, or paged JSON when page, page_size or kind is supplied", "content": {"text/event-stream": {"schema": {"type": "string"}}, "application/json": {"schema": {"type": "object"}}}}, "400": {"description": "Invalid sequence or page"}}}},
     "/api/v1/csrf": {"get": {"summary": "Issue a CSRF token for this authenticated device session", "responses": {"200": {"description": "CSRF token"}}}},
     "/api/v1/confirmations": {"get": {"summary": "List unexpired pending confirmations", "responses": {"200": {"description": "Pending confirmations"}}}},
     "/api/v1/recommendations": {"get": {"summary": "One evidence-based lifecycle badge per strategy", "responses": {"200": {"description": "Recommendations", "content": {"application/json": {"schema": {"type": "object", "required": ["recommendations"], "properties": {"recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}}}}}}, "401": {"description": "Unknown or revoked token"}}}},
@@ -125,6 +132,10 @@
     "/api/v1/signals/{key}/took": {"post": {"summary": "Record that the owner took a signal", "responses": {"200": {"description": "Journaled once"}}}},
     "/api/v1/signals/{key}/skip": {"post": {"summary": "Record that the owner skipped a signal", "responses": {"200": {"description": "Journaled once"}}}},
     "/api/v1/drift/{strategy}/{version}/approve-recovery": {"post": {"summary": "Request confirmed drift recovery approval", "responses": {"202": {"description": "Confirmation requested"}}}},
-    "/api/v1/processes/{name}/{action}": {"post": {"summary": "Request confirmed supervisor start, stop, or restart", "responses": {"202": {"description": "Confirmation requested"}}}}
+    "/api/v1/processes/{name}/{action}": {"post": {"summary": "Request confirmed supervisor start, stop, or restart", "parameters": [
+      {"name": "name", "in": "path", "required": true, "schema": {"enum": ["receiver", "engine", "api", "research"]}},
+      {"name": "action", "in": "path", "required": true, "schema": {"enum": ["start", "stop", "restart"]}},
+      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
+    ], "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Unknown process refused"}}}}
   }
 }

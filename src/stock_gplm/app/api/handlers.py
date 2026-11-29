@@ -22,6 +22,7 @@ from ..gate_stats import CampaignLedger
 from ..live_lab import strategy_transition_response
 from ..recommend import Recommendation, recommend_all
 from ..strategy_library import StrategyConfigError, StrategyLibrary
+from ..supervisor import PROCESS_NAMES
 from .. import strategy_dsl
 from .auth import TokenStore
 
@@ -41,6 +42,7 @@ _PROCESS_ACTION_PATH = re.compile(r"^/api/v1/processes/([^/]+)/(restart|stop|sta
 _RECOMMENDATION_APPLY_PATH = re.compile(r"^/api/v1/recommendations/([^/]+)/apply$")
 _CONFIRM_PATH = re.compile(r"^/api/v1/confirmations/([^/]+)/confirm$")
 _CONFIRM_TTL = timedelta(minutes=2)
+_READINESS_STEPS = ("SERVICE_UP", "AUTHENTICATED", "SUBSCRIBED", "FIRST_DATA_RECEIVED")
 
 
 @dataclass(slots=True)
@@ -57,6 +59,7 @@ class ApiContext:
     csrf_tokens: dict[str, str] = field(default_factory=dict)
     recommendation_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None
     universe: Any = None
+    after_response: list[Callable[[], None]] = field(default_factory=list)
 
 
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -94,7 +97,7 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
             _audit(context, str(device_id), "browser_write", {"path": path}, "rejected", response)
         return response
 
-    if path in {"/app/strategies", "/app/today", "/app/stock"}:
+    if path in {"/app/strategies", "/app/today", "/app/stock", "/app/health"}:
         if method != "GET":
             return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
         return _static_page(f"{path.rsplit('/', 1)[-1]}.html")
@@ -160,7 +163,17 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
 
 def health(context: ApiContext) -> Response:
     all_events = context.event_log.tail(0)
-    return _json(200, {"status": "ok", "last_event_seq": all_events[-1].seq if all_events else 0})
+    now = _now(context)
+    days = _readiness_history(all_events, context.today or now.astimezone(IST).date())
+    return _json(200, {
+        "status": "ok",
+        "last_event_seq": all_events[-1].seq if all_events else 0,
+        "readiness": {"steps": list(_READINESS_STEPS), "days": days},
+        "readiness_history": days,
+        "storage": _storage_summary(all_events, now),
+        "processes": _health_processes(context, all_events, now),
+        "collector": _collector_summary(all_events, now),
+    })
 
 
 def filter_today_signals(
@@ -616,6 +629,30 @@ def why(context: ApiContext, query: Mapping[str, str]) -> Response:
 
 
 def events(context: ApiContext, query: Mapping[str, str]) -> Response:
+    if any(name in query for name in ("page", "page_size", "kind")):
+        try:
+            page = int(query.get("page", "1"))
+            page_size = int(query.get("page_size", "25"))
+        except ValueError:
+            return _json(400, {"error": "page and page_size must be integers"})
+        if page < 1 or not 1 <= page_size <= 100:
+            return _json(400, {"error": "page must be positive and page_size must be 1..100"})
+        wanted = query.get("kind", "").strip()
+        rows = context.event_log.tail(0)
+        kinds = sorted({event.kind for event in rows})
+        if wanted:
+            rows = [event for event in rows if event.kind == wanted]
+        rows.reverse()
+        start = (page - 1) * page_size
+        selected = rows[start:start + page_size]
+        return _json(200, {
+            "events": [_event(event) for event in selected],
+            "kinds": kinds,
+            "page": page,
+            "page_size": page_size,
+            "total": len(rows),
+            "has_more": start + page_size < len(rows),
+        })
     try:
         since = max(0, int(query.get("since", "0")))
     except ValueError:
@@ -727,8 +764,15 @@ def _handle_write(
                         "reason": body.get("reason", "")}
             match = _PROCESS_ACTION_PATH.fullmatch(path)
             if match:
-                action = "process_control"
-                args = {"name": unquote(match.group(1)), "command": match.group(2)}
+                name = unquote(match.group(1))
+                if name not in PROCESS_NAMES:
+                    response = _json(400, {"error": f"unknown process: {name}"})
+                    _audit(context, device_id, "process_control",
+                           {"name": name, "command": match.group(2)}, "rejected", response)
+                    action = None
+                else:
+                    action = "process_control"
+                    args = {"name": name, "command": match.group(2)}
             match = _RECOMMENDATION_APPLY_PATH.fullmatch(path)
             if match:
                 strategy_id = unquote(match.group(1))
@@ -754,7 +798,9 @@ def _handle_write(
                                      "/api/v1/why", "/api/v1/events", "/api/v1/recommendations"} \
                     or bool(_STOCK_PATH.fullmatch(path)) \
                     or bool(_STRATEGY_PATH.fullmatch(path))
-                if not _RECOMMENDATION_APPLY_PATH.fullmatch(path) and not _STRATEGY_ALERTS_PATH.fullmatch(path):
+                if (not _RECOMMENDATION_APPLY_PATH.fullmatch(path)
+                        and not _STRATEGY_ALERTS_PATH.fullmatch(path)
+                        and not _PROCESS_ACTION_PATH.fullmatch(path)):
                     response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
                                 else _json(404, {"error": "not_found"}))
                     _audit(context, device_id, "unknown_write", {"path": path}, "rejected", response)
@@ -906,6 +952,11 @@ def _execute_confirmation(context: ApiContext, action: str, args: Mapping[str, A
                 return _json(503, {"error": "supervisor_unavailable"})
             command = str(args["command"])
             name = str(args["name"])
+            if name not in PROCESS_NAMES or command not in {"start", "stop", "restart"}:
+                return _json(400, {"error": f"unknown process action: {name} {command}"})
+            if name == "api" and command == "restart":
+                context.after_response.append(lambda: context.supervisor_client.restart("api"))
+                return _json(200, {"ok": True, "status": "restart_scheduled"})
             snapshot = getattr(context.supervisor_client, command)(name)
             return _json(200, {"ok": True, "status": snapshot})
         if action == "apply_recommendation":
@@ -1210,6 +1261,227 @@ def _sector_summaries(
              "signal_count": sum(count for _, count in rows)} for name, rows in sorted(grouped.items())]
 
 
+def _readiness_history(events: Iterable[Event], today: date) -> list[dict[str, Any]]:
+    snapshots: dict[str, dict[str, Any]] = {}
+    for event in events:
+        payload = _inner(event)
+        if not isinstance(payload, Mapping):
+            continue
+        states = payload.get("states")
+        step_name = str(payload.get("step", payload.get("state", ""))).upper()
+        is_readiness = (
+            event.kind == "readiness"
+            or str(payload.get("record_type", "")) == "readiness"
+            or isinstance(states, Mapping)
+            or step_name in _READINESS_STEPS
+        )
+        if not is_readiness:
+            continue
+        day = str(payload.get("date") or payload.get("updated_at") or payload.get("at")
+                  or event.created_at)[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            continue
+        row = snapshots.setdefault(day, {"date": day, "steps": {}})
+        row.update({key: value for key, value in payload.items() if key != "states"})
+        if isinstance(states, Mapping):
+            for name in _READINESS_STEPS:
+                value = states.get(name)
+                if isinstance(value, Mapping):
+                    row["steps"][name] = _readiness_step(value)
+        elif step_name in _READINESS_STEPS:
+            row["steps"][step_name] = _readiness_step(payload)
+
+    from datetime import datetime as _dt, time as _time
+    from ..research_process import is_trading_day  # NSE calendar, not just weekdays
+
+    trading_days: list[date] = []
+    cursor = today
+    while len(trading_days) < 10:
+        if is_trading_day(_dt.combine(cursor, _time(12, 0))):
+            trading_days.append(cursor)
+        cursor -= timedelta(days=1)
+    output: list[dict[str, Any]] = []
+    for day in trading_days:
+        key = day.isoformat()
+        recorded = snapshots.get(key, {})
+        steps = dict(recorded.get("steps") or {})
+        missing = not bool(steps)
+        for name in _READINESS_STEPS:
+            steps.setdefault(name, {
+                "status": "missing", "message": "No readiness event recorded",
+                "deadline": "08:45" if name != "FIRST_DATA_RECEIVED" else "09:16",
+            })
+        output.append({
+            "date": key,
+            "missing": missing,
+            "state": "missing" if missing else str(recorded.get("state", recorded.get("status", "pending"))),
+            "updated_at": recorded.get("updated_at"),
+            "steps": steps,
+        })
+    return output
+
+
+def _readiness_step(value: Mapping[str, Any]) -> dict[str, Any]:
+    status = str(value.get("status", "pending")).casefold()
+    if status not in {"green", "amber", "red", "missing", "closed"}:
+        status = "green" if status in {"ready", "ok", "passed"} else "red" if status in {
+            "failed", "error"
+        } else "amber"
+    return {
+        "status": status,
+        "message": str(value.get("message", "Readiness check pending")),
+        "deadline": value.get("deadline"),
+        "green_at": value.get("green_at"),
+        "needs_owner": bool(value.get("needs_owner", False)),
+    }
+
+
+def _storage_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]:
+    latest: dict[str, Any] = {}
+    for event in events:
+        payload = _inner(event)
+        if not isinstance(payload, Mapping):
+            continue
+        if event.kind == "storage" or str(payload.get("record_type", "")) in {
+            "storage", "storage_status", "system_storage"
+        }:
+            latest = dict(payload)
+    oracle = latest.get("oracle") if isinstance(latest.get("oracle"), Mapping) else {}
+    pc = latest.get("pc") if isinstance(latest.get("pc"), Mapping) else {}
+    oracle = dict(oracle)
+    pc = dict(pc)
+    if not oracle and latest.get("oracle_disk_percent") is not None:
+        oracle["used_percent"] = latest.get("oracle_disk_percent")
+    if not pc and latest.get("pc_disk_percent") is not None:
+        pc["used_percent"] = latest.get("pc_disk_percent")
+    minute = latest.get("minute_files") if isinstance(latest.get("minute_files"), Mapping) else {}
+    warnings = [str(item) for item in latest.get("warnings", ())] if isinstance(
+        latest.get("warnings"), (list, tuple)
+    ) else []
+    levels: list[dict[str, str]] = []
+    for label, disk in (("Oracle", oracle), ("PC", pc)):
+        value = disk.get("used_percent", disk.get("percent"))
+        try:
+            percent = float(value)
+        except (TypeError, ValueError):
+            continue
+        if percent >= 90:
+            levels.append({"level": "red", "message": f"{label} disk is {percent:.1f}% used"})
+        elif percent >= 80:
+            levels.append({"level": "amber", "message": f"{label} disk is {percent:.1f}% used"})
+    missing = minute.get("missing", [])
+    if isinstance(missing, (list, tuple)) and missing:
+        levels.append({"level": "amber", "message": f"{len(missing)} minute files are missing today"})
+    backup = latest.get("last_backup_time", latest.get("last_backup_at"))
+    age = _age_seconds(backup, now)
+    if age is not None and age >= 48 * 3600:
+        levels.append({"level": "red", "message": "Last verified backup is more than 48 hours old"})
+    elif age is not None and age >= 24 * 3600:
+        levels.append({"level": "amber", "message": "Last verified backup is more than 24 hours old"})
+    levels.extend({"level": "amber", "message": item} for item in warnings)
+    return {
+        "oracle": oracle,
+        "pc": pc,
+        "minute_files": dict(minute),
+        "last_backup_time": backup,
+        "backup_age_seconds": age,
+        "warnings": levels,
+        "updated_at": latest.get("updated_at"),
+    }
+
+
+def _health_processes(context: ApiContext, events: Iterable[Event], now: datetime) -> list[dict[str, Any]]:
+    latest: dict[str, dict[str, Any]] = {}
+    heartbeats: dict[str, str] = {}
+    for event in events:
+        payload = _inner(event)
+        if not isinstance(payload, Mapping):
+            continue
+        name = str(event.payload.get("process", payload.get("process", payload.get("name", ""))))
+        if event.kind == "process_status" and name in PROCESS_NAMES:
+            latest[name] = {"updated_at": event.payload.get("updated_at", event.created_at), **dict(payload)}
+        if (event.kind in {"heartbeat", "process_heartbeat"}
+                or str(payload.get("record_type", "")) == "process_heartbeat") and name in PROCESS_NAMES:
+            heartbeats[name] = str(payload.get("at", payload.get("updated_at", event.created_at)))
+    client_status = getattr(context.supervisor_client, "status", None)
+    if callable(client_status):
+        try:
+            snapshot = client_status()
+            if isinstance(snapshot, Mapping):
+                for name in PROCESS_NAMES:
+                    value = snapshot.get(name)
+                    if isinstance(value, Mapping):
+                        latest[name] = {**latest.get(name, {}), **dict(value)}
+        except (OSError, RuntimeError, TypeError, ValueError):
+            pass
+    output: list[dict[str, Any]] = []
+    for name in PROCESS_NAMES:
+        row = latest.get(name, {})
+        started = row.get("started_at")
+        heartbeat = heartbeats.get(name, str(row.get("updated_at") or "") or None)
+        output.append({
+            "name": name,
+            "display_name": "research_process" if name == "research" else name,
+            "state": row.get("state", "unknown"),
+            "pid": row.get("pid"),
+            "started_at": started,
+            "uptime_seconds": _age_seconds(started, now),
+            "last_heartbeat_at": heartbeat,
+            "last_heartbeat_age_seconds": _age_seconds(heartbeat, now),
+            "last_exit_code": row.get("last_exit_code"),
+            "last_error": row.get("last_error"),
+            "restarts": row.get("restarts", 0),
+        })
+    return output
+
+
+def _collector_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]:
+    status: dict[str, Any] = {}
+    last_heartbeat: Any = None
+    last_bar: Any = None
+    auth_error = False
+    for event in events:
+        payload = _inner(event)
+        if not isinstance(payload, Mapping):
+            continue
+        record_type = str(payload.get("record_type", ""))
+        name = str(payload.get("process", payload.get("name", "")))
+        if (event.kind in {"collector_status", "oracle_collector", "collector_heartbeat"}
+                or record_type in {"collector_status", "oracle_collector", "collector_heartbeat"}
+                or (event.kind == "heartbeat" and name in {"collector", "oracle_collector"})):
+            status = dict(payload)
+            last_heartbeat = payload.get("at", payload.get("updated_at", event.created_at))
+        if event.kind in {"bar", "bar_correction"}:
+            bar = payload.get("bar") if isinstance(payload.get("bar"), Mapping) else payload
+            last_bar = bar.get("minute_start", bar.get("bar_time", bar.get("t", last_bar)))
+        states = payload.get("states")
+        authenticated = states.get("AUTHENTICATED") if isinstance(states, Mapping) else None
+        if isinstance(authenticated, Mapping) and (
+            authenticated.get("needs_owner") or str(authenticated.get("status", "")).casefold() == "red"
+        ):
+            auth_error = True
+        if payload.get("last_exit_code", payload.get("exit_code")) == 78:
+            auth_error = True
+    return {
+        "state": status.get("state", "unknown"),
+        "last_heartbeat_at": last_heartbeat,
+        "heartbeat_age_seconds": _age_seconds(last_heartbeat, now),
+        "last_bar_time": status.get("last_bar_time", last_bar),
+        "auth_error": auth_error,
+        "exit_code": status.get("last_exit_code", status.get("exit_code")),
+        "message": status.get("message"),
+    }
+
+
+def _age_seconds(value: Any, now: datetime) -> int | None:
+    if not value:
+        return None
+    try:
+        return max(0, int((now - _parse_time(value)).total_seconds()))
+    except (TypeError, ValueError):
+        return None
+
+
 def _readiness_summary(events: Iterable[Event]) -> dict[str, Any]:
     for event in reversed(list(events)):
         payload = _inner(event)
@@ -1408,7 +1680,7 @@ def _openapi_path() -> Path:
 
 
 def _static_page(name: str) -> Response:
-    if name not in {"strategies.html", "today.html", "stock.html"}:
+    if name not in {"strategies.html", "today.html", "stock.html", "health.html"}:
         return _json(404, {"error": "not_found"})
     path = Path(__file__).parent.parent / "static" / name
     try:

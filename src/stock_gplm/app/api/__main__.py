@@ -68,6 +68,13 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
             for chunk in body:
                 self.wfile.write(chunk)
                 self.wfile.flush()
+        self.wfile.flush()
+        while self.server.context.after_response:
+            callback = self.server.context.after_response.pop(0)
+            try:
+                callback()
+            except Exception:
+                LOGGER.exception("post-response API action failed")
 
     def log_message(self, message: str, *args: Any) -> None:
         LOGGER.info("API %s - %s", self.address_string(), message % args)
