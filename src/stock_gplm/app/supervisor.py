@@ -19,7 +19,10 @@ from stock_gplm.app.eventlog import EventLog
 PROCESS_NAMES = ("receiver", "engine", "api", "research")
 DEFAULT_COMMANDS: dict[str, tuple[str, ...]] = {
     # the same interpreter (the project venv) as the supervisor, not whichever "python" is first on PATH
-    name: (sys.executable, "-m", f"stock_gplm.app.{name}") for name in PROCESS_NAMES
+    name: (sys.executable, "-m", f"stock_gplm.app.{module}")
+    # research runs research_process: stock_gplm.app.research is the research library and has no entry point
+    for name, module in (("receiver", "receiver"), ("engine", "engine"), ("api", "api"),
+                         ("research", "research_process"))
 }
 DO_NOT_RESTART_EXIT_CODES = frozenset({78})
 

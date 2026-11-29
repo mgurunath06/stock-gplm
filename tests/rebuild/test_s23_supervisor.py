@@ -121,7 +121,7 @@ def test_status_rows_are_written_for_all_four_every_five_seconds() -> None:
     supervisor.start()
     assert len(launcher.processes) == 4
     assert [command[-1] for command in launcher.commands] == [
-        f"stock_gplm.app.{name}" for name in PROCESS_NAMES
+        f"stock_gplm.app.{name}" if name != "research" else "stock_gplm.app.research_process" for name in PROCESS_NAMES
     ]
 
     clock.advance(4)

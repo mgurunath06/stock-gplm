@@ -47,17 +47,19 @@
 | S21 | 2026-11-29 | 39ad129 | Session minute files published from reconciled bars only (corrections applied, per-minute provenance sidecar) once the session settles; CloudSync skips sessions covered by a verified complete stream file and logs it; golden-small test with 2 patched minutes; 2 tests pass | Pass after 1 Claude fix (switch-over: old-collector bars without provenance are accepted as legacy and pre-S21 complete stream files still count as covered, so nothing is re-downloaded; 4 older tests updated for settle-then-publish and verified coverage) |
 | S22 | 2026-11-29 | e2abb41 | eventlog.py: SQLite WAL ledger with idempotency keys per SPECS, exact duplicates ignored, conflicts first-wins and logged, corrections as new versions, tail(since), compaction after 15:35 keeping 30 trading days of bars; 4 tests pass | Pass after 1 Claude fix (compaction now also trims plain bar events, which otherwise kept every minute forever; corrections, conflicts and audit stay) |
 | S23 | 2026-11-29 | 2b48eb5 | supervisor.py: exactly receiver, engine, api, research; exponential back-off (cap 60 s, reset after 10 min healthy); exit 78 not restarted, needs_owner; status to the event log every 5 s; injectable clock/launcher; 4 tests pass | Pass after 1 Claude fix (children start with the supervisor's own interpreter, not the first python on PATH) |
-| S24 | 2026-11-29 | this commit | gplm supervise/start/stop/status/restart for the four processes over a 127.0.0.1 token-protected control endpoint; windows/install-service.ps1 registers an always-on scheduled task (startup + logon, restart every minute, no time limit); the old research 'gplm status' is now 'gplm app-status'; 11 tests pass | Pass (no fixes; 3 older research tests that fail are pre-existing) |
+| S24 | 2026-11-29 | 2c671c0 | gplm supervise/start/stop/status/restart for the four processes over a 127.0.0.1 token-protected control endpoint; windows/install-service.ps1 registers an always-on scheduled task (startup + logon, restart every minute, no time limit); the old research 'gplm status' is now 'gplm app-status'; 11 tests pass | Pass (no fixes; 3 older research tests that fail are pre-existing) |
+| S25 | 2026-11-29 | this commit | receiver process (reconciled bars into the event log with provenance), engine package (tails the event log with a persisted cursor, 60-session warm-up, shared evaluator and traces, idempotent signals/alerts/notes, no notifications) and research_process (learn cycle once a day outside market hours); 3 tests pass | Pass after 2 Claude fixes (engine warm-up read a ts column that ingest does not have, so it would crash on start; supervisor now launches research_process and the new modules; daily timeframes logged as open issue) |
 
 ## Next session
 
-S25
+S26
 
 ## Open issues
 
 - Do not restart the live lab until the owner promotes the owner-ema13x20 strategies to Active: live loads only Active strategies and none are Active yet.
 - Pre-existing, not from the rebuild: tests/test_m57_remediation.py::test_false_gp_advantage_is_gone_and_planted_edge_found fails on 766aae9 as well (GP search no longer selects the planted falling(close, 3) edge).
 - S12 parity still compares longs only; extend it to shorts after the S14 live-short implementation is reviewed.
+- The S25 engine process evaluates intraday timeframes (1m-60m) only; daily, weekly and monthly strategies still run only in the old live lab (compute_daily_signals). Move them into the engine before the S49 burn-in retires the old lab.
 
 ## Owner command results
 
