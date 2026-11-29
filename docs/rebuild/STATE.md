@@ -16,6 +16,9 @@
 - Owner 2026-11-29: SPECS.md is frozen; later changes are logged as corrections.
 - Owner 2026-11-29: push rebuild/p0 to GitHub after each reviewed session.
 - Owner 2026-11-29: the public Tailscale Funnel stays on.
+- Owner 2026-11-29 16:05: code Phases 1-4 (S15-S48) ahead of the gates; gates G0-G3 stay the owner's check and switch-over points; nothing is installed on Oracle or the phone without the owner.
+- Owner 2026-11-29 16:07: three web sessions after S37 (S37a Today, S37b Stock page, S37c System health) build the designed web pages on the S28-S30 API.
+- Phases coded ahead of their gate continue on the next phase branch cut from the previous phase head (rebuild/p1 from the S14 commit); the gate tag is added when the owner passes the gate.
 
 ## Session log
 
@@ -33,17 +36,18 @@
 | S10 | 2026-11-29 | 02b604f, 1be185d | Live and stored-candle paths use the shared evaluator; entry_levels shared by backtest and live; alerts go PENDING_ENTRY -> OPEN -> exit with stop/target; old live stop/target maths removed; 10 tests pass; research results unchanged | Pass after 1 Codex fix + 1 Claude fix (alerts were created only after a trade finished and had no stop/target; Lab strategy_home optional and plain strategy dicts adapted, restoring 7 older live tests broken since S05) |
 | S11 | 2026-11-29 | 336ed88 | trace.py records strategy id, version, sha, bar and every sub-condition (incl. owner pullback state); traces on alerts and current stored rows; GET /api/why returns the first failing condition in plain words; 2 tests pass | Pass after 1 Claude fix (each sub-expression evaluated once per trace; historical stored rows not traced, to keep the watchlist scan fast) |
 | S12 | 2026-11-29 | 534cc24 | parity.py: pure live-vs-replay comparison (entry, stop, target, exit) through the shared evaluator; report var/reports/parity/<date>.json with ok/mismatch banner; refuses today before 15:35 IST using the NSE calendar; 4 tests pass | Pass (no fixes; long strategies only, matching live today; see open issue) |
-| S13 | 2026-11-29 | this commit | Live strategies panel: GET /api/strategies, owner-only POST /api/strategies/<id>/state via StrategyLibrary.transition (audited, effective next candle); live loads Shadow and Active, reloads state at the effective candle without restart; Shadow never notifies (guard in add_note); 4 tests pass | Pass after 1 Claude fix (effective-bar check compared 'YYYY-MM-DD HH:MM' with 'YYYY-MM-DDTHH:MM', so same-day changes would only apply the next day; older live tests restored) |
+| S13 | 2026-11-29 | ab91d0b | Live strategies panel: GET /api/strategies, owner-only POST /api/strategies/<id>/state via StrategyLibrary.transition (audited, effective next candle); live loads Shadow and Active, reloads state at the effective candle without restart; Shadow never notifies (guard in add_note); 4 tests pass | Pass after 1 Claude fix (effective-bar check compared 'YYYY-MM-DD HH:MM' with 'YYYY-MM-DDTHH:MM', so same-day changes would only apply the next day; older live tests restored) |
+| S14 | 2026-11-29 | this commit | 60-session warm-up from settings (live.minute_history_sessions); restart notifies signals younger than one bar exactly once (persisted notified.json); short cut-off/square-off from settings, strategy values win; Active shorts alert like longs; parity replays shorts; 4+1 tests pass | Pass after 1 Claude fix (live had switched the watchlist load to a 60-session minute-only read, which would have dropped the daily history that 1d/1w/1mo rules need; parity extended to shorts) |
 
 ## Next session
 
-S14
+S15
 
 ## Open issues
 
 - Do not restart the live lab until the owner promotes the owner-ema13x20 strategies to Active: live loads only Active strategies and none are Active yet.
 - Pre-existing, not from the rebuild: tests/test_m57_remediation.py::test_false_gp_advantage_is_gone_and_planted_edge_found fails on 766aae9 as well (GP search no longer selects the planted falling(close, 3) edge).
-- Live treats short strategies only as "bearish" context and never alerts them, so S12 parity compares longs only. SPECS requires authentic shorts to alert like any signal: fix in S14 (with the live short cut-off) and extend parity to shorts then.
+- S12 parity still compares longs only; extend it to shorts after the S14 live-short implementation is reviewed.
 
 ## Owner command results
 

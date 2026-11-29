@@ -195,9 +195,19 @@ def _trade_row(symbol: str, timeframe: str, strategy: Mapping[str, Any], frame: 
 
 
 def replay_frames(day: str, frames: Mapping[tuple[str, str], pd.DataFrame],
-                  strategies: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Replay supplied completed frames through the exact Live Lab evaluator."""
+                  strategies: Iterable[Mapping[str, Any]],
+                  live: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Replay supplied completed frames through the exact Live Lab evaluator, longs and shorts alike.
+
+    Shorts get the same settings-driven entry cut-off and square-off as live (a strategy's own exit values
+    win), and short signals whose candle closes after the cut-off are skipped, exactly as live skips them.
+    """
+    from . import notify as NT
     from . import strategy_dsl as dsl
+    from .settings import live_settings
+
+    cfg = live_settings(live)
+    strategies = list(strategies)
 
     out: list[dict[str, Any]] = []
     for (symbol, timeframe), frame in sorted(frames.items()):
@@ -205,16 +215,22 @@ def replay_frames(day: str, frames: Mapping[tuple[str, str], pd.DataFrame],
             continue
         context = dsl.Context.from_frame(frame, timeframe, timeframe in TFS)
         for strategy in strategies:
-            if strategy.get("dir") != "long" or timeframe not in strategy["tfs"] \
-                    or not strategy["apply"](symbol, timeframe):
+            if timeframe not in strategy["tfs"] or not strategy["apply"](symbol, timeframe):
                 continue
-            evaluated = evaluate_strategy_frame(dict(strategy), frame, context, symbol, timeframe)
+            short = strategy.get("dir") == "short"
+            defaults = ({"entry_cutoff": cfg["short_entry_cutoff"], "square_off": cfg["square_off"]}
+                        if short else None)
+            cutoff = str((strategy.get("exit") or {}).get("entry_cutoff", cfg["short_entry_cutoff"]))
+            evaluated = evaluate_strategy_frame(dict(strategy), frame, context, symbol, timeframe, defaults)
             for trade in evaluated.trades:
                 signal_i = int(trade["signal_t"])
                 signals = evaluated.signals
                 if signal_i < 1 or not (signals[signal_i] and not signals[signal_i - 1]):
                     continue
-                if str(frame["label"].iloc[signal_i]).startswith(day):
+                label = str(frame["label"].iloc[signal_i])
+                if short and timeframe in TFS and NT.bar_close(label, TFS[timeframe]).strftime("%H:%M") > cutoff:
+                    continue
+                if label.startswith(day):
                     out.append(_trade_row(symbol, timeframe, strategy, frame, trade))
     return out
 
@@ -248,7 +264,7 @@ def replay_stored_day(day: str, root: Path = REPO) -> list[dict[str, Any]]:
                 frame = intraday_frame(minute, minutes)
                 if not frame.empty:
                     frames[(symbol, timeframe)] = frame
-        return replay_frames(day, frames, strategies)
+        return replay_frames(day, frames, strategies, app.s.section("live"))
     finally:
         app.close()
 

@@ -149,7 +149,7 @@ def test_snapshot_bounds_algorithm_rows_sent_to_browser(tmp_path: Path) -> None:
 
 
 def test_live_strategy_baseline_is_seeded_from_stored_minute_history(tmp_path: Path) -> None:
-    sessions = pd.bdate_range("2026-10-19", periods=25)
+    sessions = pd.bdate_range("2026-08-24", periods=60)  # S14: live needs 60 stored sessions
     rows = []
     for session in sessions:
         for ts in pd.date_range(f"{session:%Y-%m-%d} 09:15", periods=40, freq="min", tz="Asia/Kolkata"):
@@ -172,5 +172,5 @@ def test_live_strategy_baseline_is_seeded_from_stored_minute_history(tmp_path: P
     lab.seed_strategy_history()
 
     assert lab.strategy_history["state"] == "READY"
-    assert lab.strategy_history["minimum_sessions"] == 25
+    assert lab.strategy_history["minimum_sessions"] == 60
     assert lab.signals["TEST"]["5m"] == 1

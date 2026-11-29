@@ -51,3 +51,30 @@ def test_today_refuses_before_1535_ist() -> None:
         require_replay_allowed("2026-11-27", before, lambda _: True)
     assert replay_allowed("2026-11-27", at_cutoff, lambda _: True)
     assert replay_allowed("2026-11-26", before, lambda _: True)
+
+
+def test_replay_includes_short_strategies_and_respects_the_cut_off() -> None:
+    import pandas as pd
+    from stock_gplm.app import strategy_dsl as dsl
+    from stock_gplm.app.live_lab import intraday_frame
+    from stock_gplm.app.parity import replay_frames
+    from tests.fixtures.gen_long import generate_with_manifest
+
+    fixture, _ = generate_with_manifest(seed=1212, symbols=("RELIANCE",))
+    minute = pd.DataFrame({
+        "session": fixture["timestamp"].dt.strftime("%Y-%m-%d"), "ts": fixture["timestamp"],
+        "open": fixture["open"], "high": fixture["high"], "low": fixture["low"],
+        "close": fixture["close"], "volume": fixture["volume"].astype(float),
+    })
+    frame = intraday_frame(minute, 5)
+    day = str(frame["session"].iloc[-1])
+    short = {"id": "S12-SHORT", "name": "short below EMA20", "tfs": {"5m"}, "dir": "short",
+             "node": dsl.parse("close < ema(close, 20)"), "apply": lambda symbol, tf: True,
+             "exit": {"max_hold_bars": 6, "overnight": False}}
+    rows = replay_frames(day, {("RELIANCE", "5m"): frame}, [short],
+                         {"short_entry_cutoff": "14:45", "square_off": "15:15"})
+
+    assert rows, "the short strategy should fire on the replayed day"
+    assert {row["side"] for row in rows} == {"SELL"}
+    # no short alert from a candle that closes after the 14:45 cut-off
+    assert all(row["signal_bar"][11:16] < "14:45" for row in rows)

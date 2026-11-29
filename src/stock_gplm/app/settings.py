@@ -11,12 +11,41 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
 CONTRACT = "stock-gplm.app-config.v1"
 REPO = Path(__file__).resolve().parents[3]
 DEFAULT_CONFIG = REPO / "config" / "app" / "gplm.json"
+DEFAULT_LIVE = {
+    "minute_history_sessions": 60,
+    "short_entry_cutoff": "14:45",
+    "square_off": "15:15",
+}
+
+
+def live_settings(values: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Return validated live-trading defaults.
+
+    The short times must be kept aligned with Shoonya's MIS entry cut-off and
+    compulsory square-off time.
+    """
+    result = {**DEFAULT_LIVE, **dict(values or {})}
+    sessions = int(result["minute_history_sessions"])
+    if sessions < 60:
+        raise ValueError("live.minute_history_sessions must be at least 60")
+    result["minute_history_sessions"] = sessions
+    for name in ("short_entry_cutoff", "square_off"):
+        value = str(result[name])
+        try:
+            parsed = datetime.strptime(value, "%H:%M")
+        except ValueError as exc:
+            raise ValueError(f"live.{name} must use HH:MM") from exc
+        result[name] = parsed.strftime("%H:%M")
+    if result["short_entry_cutoff"] > result["square_off"]:
+        raise ValueError("live.short_entry_cutoff must not be after live.square_off")
+    return result
 
 
 def _resolve(base: Path, value: str) -> Path:
@@ -43,7 +72,8 @@ class Settings:
         return hashlib.sha256(json.dumps(self.raw, sort_keys=True).encode()).hexdigest()
 
     def section(self, name: str) -> dict[str, Any]:
-        return copy.deepcopy(dict(self.raw.get(name, {})))
+        values = copy.deepcopy(dict(self.raw.get(name, {})))
+        return live_settings(values) if name == "live" else values
 
     @property
     def analysis_minute_roots(self) -> tuple[Path, ...]:

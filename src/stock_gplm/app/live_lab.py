@@ -28,7 +28,7 @@ from collections import defaultdict
 from datetime import datetime, time as dtime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 import warnings
@@ -42,6 +42,7 @@ from . import notify as NT
 from . import strategy_dsl as dsl
 from .strategy_engine import EntryExitEvaluation, evaluate_entry_exit, exit_for
 from .strategy_library import StrategyConfigError, StrategyLibrary
+from .settings import live_settings as resolve_live_settings
 from .trace import build_trace
 from ..m54.backtest import LaneMarket
 
@@ -84,6 +85,14 @@ def save_watchlists(watchlists: dict[str, list[str]]) -> None:
 
 def now_ist() -> datetime:
     return datetime.now(IST)
+
+
+def signal_is_actionable(bar: str, timeframe_minutes: int, clock: datetime | None = None) -> bool:
+    """A replayed signal is current until one complete strategy bar after its candle close."""
+    close = NT.bar_close(str(bar), timeframe_minutes)
+    current = (clock or now_ist()).replace(tzinfo=None)
+    age = current - close
+    return timedelta(0) <= age < timedelta(minutes=timeframe_minutes)
 
 
 def premarket_outlook(payload: dict[str, Any] | None, clock: datetime, nifty_close: float | None) -> dict[str, Any]:
@@ -318,7 +327,8 @@ def _definition_for(strategy: dict[str, Any]) -> Any:
 
 
 def evaluate_strategy_frame(strategy: dict[str, Any], frame: pd.DataFrame, ctx: dsl.Context,
-                            symbol: str, timeframe: str) -> EntryExitEvaluation:
+                            symbol: str, timeframe: str,
+                            exit_defaults: Mapping[str, Any] | None = None) -> EntryExitEvaluation:
     """Run one strategy on completed candles through the research evaluator.
 
     This is the only live/stored entry-and-exit path.  The caller is responsible
@@ -349,7 +359,8 @@ def evaluate_strategy_frame(strategy: dict[str, Any], frame: pd.DataFrame, ctx: 
         98_550.0 if intraday else 252.0,
     )
     definition = strategy.get("definition") or _definition_for(strategy)
-    policy = exit_for(definition.doc["exit"], symbol, timeframe, definition.id)
+    exit_doc = {**dict(exit_defaults or {}), **definition.doc["exit"]}
+    policy = exit_for(exit_doc, symbol, timeframe, definition.id)
     return evaluate_entry_exit(definition, ctx, market, (0, n), 0.0, 0.0,
                                strategy.get("params") or definition.defaults(), exit_policy=policy, open_end=True)
 
@@ -502,8 +513,10 @@ def group_rows(alerts: list[dict[str, Any]], setups: dict[str, dict[str, Any]],
 
 class Lab:
     def __init__(self, day: str, out: Path, stale_after: int, roots: list[Path],
-                 signal_symbols: list[str] | None = None, *, strategy_home: Path | None = None):
+                 signal_symbols: list[str] | None = None, *, strategy_home: Path | None = None,
+                 live: Mapping[str, Any] | None = None):
         self.day, self.out, self.stale_after = day, out, stale_after
+        self.live = resolve_live_settings(live)
         self.remote = f"~/gplm-live/data/{day}"
         self.lock = threading.RLock()
         self.min1: dict[str, list[dict[str, Any]]] = defaultdict(list)  # symbol -> 1m bars (history + today)
@@ -531,7 +544,7 @@ class Lab:
         self.watchlists = load_watchlists(signal_symbols or [])
         self.signal_symbols = sorted({s for symbols in self.watchlists.values() for s in symbols})
         self.strategy_history: dict[str, Any] = {
-            "state": "WAITING", "required_sessions": 20, "ready": 0,
+            "state": "WAITING", "required_sessions": self.live["minute_history_sessions"], "ready": 0,
             "total": len(self.signal_symbols), "minimum_sessions": 0,
             "source": "PC_STORED_MINUTE+LIVE_ORACLE", "updated": None,
         }
@@ -560,6 +573,8 @@ class Lab:
         self.link: dict[str, Any] = {}
         self.out.mkdir(parents=True, exist_ok=True)
         self.events_path = out / "events.jsonl"
+        self.notified_path = out / "notified.json"
+        self.notified_signal_keys = self._load_notified_signal_keys()
         if self.events_path.exists():  # a restart rebuilds alerts by replay; keep the old log, never append twice
             self.events_path.rename(out / f"events-{now_ist():%H%M%S}.jsonl")
         live_roots = [root for root in roots if root.name.casefold() != "parked"]
@@ -577,9 +592,28 @@ class Lab:
         }
         self.strategy_errors: dict[str, dict[str, Any]] = {}
         self.algorithm_notified: set[str] = set()
-        # bearish (short) strategies are WARNINGS only in PRD v1 (cash equity, long-only): no paper trade
+        # Short strategies also create alerts; this state remains the conflict context for long setups.
         self.bear: dict[str, dict[str, int]] = defaultdict(dict)          # symbol -> tf -> firing now
         self.bear_events: list[dict[str, Any]] = []                        # rising edges today
+
+    def _load_notified_signal_keys(self) -> set[str]:
+        try:
+            payload = json.loads(self.notified_path.read_text(encoding="utf-8"))
+            if payload.get("day") == self.day:
+                return {str(key) for key in payload.get("keys", [])}
+        except (OSError, TypeError, ValueError):
+            pass
+        return set()
+
+    def _persist_notified_signal_keys(self) -> None:
+        path = getattr(self, "notified_path", None)
+        if path is None:
+            return
+        payload = {"contract": "stock-gplm.live-notified.v1", "day": self.day,
+                   "keys": sorted(self.notified_signal_keys)}
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
 
     def reload_strategies_for_bar(self, bar: str) -> bool:
         """Apply persisted lifecycle changes only when their first eligible candle is evaluated."""
@@ -661,9 +695,11 @@ class Lab:
             if bars:
                 self.prev_close[s] = bars[-1]["c"]
 
-    def seed_strategy_history(self, symbols: list[str] | None = None, keep_sessions: int = 25) -> None:
+    def seed_strategy_history(self, symbols: list[str] | None = None, keep_sessions: int | None = None) -> None:
         """Join PC history to today's Oracle stream for rolling intraday rules."""
         required = int(self.strategy_history["required_sessions"])
+        keep_sessions = int(keep_sessions or self.live["minute_history_sessions"])
+        keep_sessions = max(required, keep_sessions)
         wanted = symbols or self.signal_symbols
         seeded: list[str] = []
         with self.lock:
@@ -813,6 +849,7 @@ class Lab:
             self.reload_strategies_for_bar(str(last))
             first_time = (sym, tf) not in self.evaluated_until
             self.evaluated_until[(sym, tf)] = last
+            signal_catch_up = catch_up and not signal_is_actionable(str(last), k)
             ctx = self.strategy_context(sym, tf, f, live=True)
             close = float(f["close"].iloc[-1])
             firing = bearish = applicable = 0
@@ -825,7 +862,11 @@ class Lab:
                     continue
                 applicable += s["dir"] == "long"
                 try:
-                    evaluated = evaluate_strategy_frame(s, f, ctx, sym, tf)
+                    live_cfg = resolve_live_settings(getattr(self, "live", None))
+                    short_defaults = ({"entry_cutoff": live_cfg["short_entry_cutoff"],
+                                       "square_off": live_cfg["square_off"]}
+                                      if s["dir"] == "short" else None)
+                    evaluated = evaluate_strategy_frame(s, f, ctx, sym, tf, short_defaults)
                     m = evaluated.signals
                 except Exception as exc:
                     self.record_strategy_error(s, sym, tf, exc)
@@ -839,13 +880,14 @@ class Lab:
                         bear_rising += 1
                         bear_states.add(s.get("state", "Active"))
                         self.bear_events.append({"symbol": sym, "tf": tf, "bar": last, "strategy": s["id"],
-                                                 "name": s["name"], "close": round(close, 2), "catch_up": catch_up,
+                                                 "name": s["name"], "close": round(close, 2),
+                                                 "catch_up": signal_catch_up,
                                                  "strategy_state": s.get("state", "Active"),
                                                  "created": now_ist().strftime("%H:%M:%S"),
                                                  "trace": decision_trace})
                         self.log("BEARISH", self.bear_events[-1])
-                    continue
-                firing += int(current)
+                else:
+                    firing += int(current)
                 masks[s["id"]] = (m, s, evaluated)
                 if first_time:
                     continue
@@ -854,6 +896,13 @@ class Lab:
                     if signal_i < 1 or not (m[signal_i] and not m[signal_i - 1]):
                         continue
                     bar_label = str(f["label"].iloc[signal_i])
+                    short_cutoff = str((s.get("exit") or {}).get(
+                        "entry_cutoff", live_cfg["short_entry_cutoff"]))
+                    short_square_off = str((s.get("exit") or {}).get(
+                        "square_off", live_cfg["square_off"]))
+                    if (s["dir"] == "short" and
+                            NT.bar_close(bar_label, k).strftime("%H:%M") > short_cutoff):
+                        continue
                     alert_id = f"{sym}|{tf}|{s['id']}|{bar_label}"
                     alert = next((row for row in self.alerts if row.get("id") == alert_id), None)
                     reason = str(trade["exit_reason"])
@@ -873,7 +922,10 @@ class Lab:
                                         "max_hold_min": s["max_hold"] * k, "atr": None,
                                         "state": "PENDING_ENTRY" if pending else "OPEN",
                                         "levels_reference": pending,
-                                        "catch_up": catch_up, "mode": "PAPER/TEST", "trace": decision_trace})
+                                        "direction": s["dir"], "catch_up": signal_catch_up,
+                                        "entry_cutoff": short_cutoff if s["dir"] == "short" else None,
+                                        "square_off": short_square_off if s["dir"] == "short" else None,
+                                        "mode": "PAPER/TEST", "trace": decision_trace})
                         alert = self.alerts[-1]
                         if not pending:
                             added.append(alert)
@@ -929,21 +981,38 @@ class Lab:
                     conf = live | {"basis": "LIVE_REPLAY_ONLY",
                                    "label": "NO_EVIDENCE" if live["label"] == "NO_EVIDENCE" else "LOW"}
                 ctx["confidence"] = conf
-                st, n = NT.setup(sym, tf, k, last, active_added, applicable, close, ctx, catch_up, ts)
-                st["strategy_states"] = ["Active"]
-                n.setdefault("data", {})["strategy_states"] = ["Active"]
-                self.setups[st["key"]] = st
-                self.add_note(n)
-            if bear_rising:
-                note = NT.bearish(sym, tf, last, bear_rising, bearish, close, catch_up, ts)
-                note.setdefault("data", {})["strategy_states"] = sorted(bear_states)
-                self.add_note(note)
-            if bear_rising:
+                long_added = [alert for alert in active_added if alert.get("direction", "long") == "long"]
+                short_added = [alert for alert in active_added if alert.get("direction") == "short"]
+                if long_added:
+                    st, n = NT.setup(sym, tf, k, last, long_added, applicable, close, ctx,
+                                     signal_catch_up, ts)
+                    st["strategy_states"] = ["Active"]
+                    n.setdefault("data", {})["strategy_states"] = ["Active"]
+                    self.setups[st["key"]] = st
+                    self.add_note(n)
+                if short_added:
+                    entry = float(short_added[0]["entry"])
+                    stops = [float(a["stop"]) for a in short_added if a.get("stop") is not None]
+                    targets = [float(a["target"]) for a in short_added if a.get("target") is not None]
+                    key = f"short|{sym}|{tf}|{last}"
+                    note = NT.note(
+                        "SETUP", sym, f"{sym} · SELL setup ({tf}) · {len(short_added)} Active",
+                        f"Entry {entry:.2f} · stop {np.median(stops):.2f} · target {np.median(targets):.2f}",
+                        f"Paper short only before {short_added[0]['entry_cutoff']}; square off by "
+                        f"{short_added[0]['square_off']}.", "normal", key,
+                        {"n": len(short_added), "tf": tf, "entry": entry,
+                         "stop": float(np.median(stops)) if stops else None,
+                         "target": float(np.median(targets)) if targets else None,
+                         "direction": "short", "catch_up": signal_catch_up,
+                         "strategy_states": ["Active"]}, ts)
+                    self.add_note(note)
+            if bear_rising and "Active" in bear_states:
                 for st in self.setups.values():
                     if st["symbol"] == sym and st["tf"] == tf and st["state"] == "OPEN" and not st["conflict_noted"]:
                         st["conflict_noted"] = True
                         self.add_note(NT.conflict(st, bearish, close, ts) | {"data": {
-                            "setup": st["key"], "tf": tf, "n": st["n"], "bear": bearish, "catch_up": catch_up,
+                            "setup": st["key"], "tf": tf, "n": st["n"], "bear": bearish,
+                            "catch_up": signal_catch_up,
                             "strategy_states": st.get("strategy_states", ["Active"])}})
             self.last_eval[sym] = now_ist().strftime("%H:%M:%S")
 
@@ -993,6 +1062,15 @@ class Lab:
         strategy_states = set((n.get("data") or {}).get("strategy_states") or [])
         if strategy_states and "Active" not in strategy_states:
             return
+        data = n.get("data") or {}
+        if n.get("kind") == "SETUP" and not data.get("catch_up"):
+            notified = getattr(self, "notified_signal_keys", set())
+            self.notified_signal_keys = notified
+            key = str(n.get("key") or "")
+            if key in notified:
+                return
+            notified.add(key)
+            self._persist_notified_signal_keys()
         n["ts"] = n.get("ts") or now_ist().strftime("%H:%M:%S")
         self.notes.append(n)
         del self.notes[:-400]
@@ -1299,6 +1377,8 @@ class Lab:
                                   elapsed_s=round(time.monotonic() - started, 1))
             try:
                 with self.ingest_lock:
+                    # full daily history (1d/1w/1mo rules) plus minutes; the 60-session warm-up is cut in
+                    # seed_strategy_history, so this keeps the long daily record that daily rules need
                     d = ing.ingest(s)
             except Exception:  # noqa: BLE001
                 self.data_load["done"] = position
@@ -2220,9 +2300,9 @@ def main() -> None:
     default_syms = [s for ln in wl for s in ln.split("#", 1)[0].split()]
     day = a.date or now_ist().date().isoformat()
     lab = Lab(day, Path(a.out) / day, a.stale_after, [Path(p) for p in a.library], default_syms,
-              strategy_home=Path(a.strategy_home))
+              strategy_home=Path(a.strategy_home), live=st.section("live"))
     syms = list(lab.signal_symbols)
-    print(f"live lab {a.date}: {len(lab.strats)} strategies ({'/'.join(TFS)}; long = paper alerts, short = bearish warnings)")
+    print(f"live lab {a.date}: {len(lab.strats)} strategies ({'/'.join(TFS)}; long/short = paper alerts)")
     from .cloud_link import CloudSync, Stream
     from .live_stream_archive import LiveStreamArchive
     if st.minute_derived_roots:
