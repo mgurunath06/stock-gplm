@@ -192,6 +192,10 @@ def test_simulate_without_fills_matches_plain_exit_reference() -> None:
         "mfe": float(market.high[entry_index:exit_index + 1].max()) / entry - 1,
         "mae": float(market.low[entry_index:exit_index + 1].min()) / entry - 1,
         "signal_t": t,
+        # S10: every trade also carries its entry stop/target levels (infinite levels as None).
+        "stop": None,
+        "target": None,
+        "levels_reference": False,
     }]
 
     assert simulate(market, signal, (0, len(market)), Exit(1, None, None, None), 0.0, 0.0) == reference
