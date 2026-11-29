@@ -27,11 +27,12 @@
 | S04 | 2026-11-29 | 4733363, 3401e39 | Deterministic in-memory 80-session, 3-stock long fixture with planted-event manifest; 3 tests pass in ~2 s | Pass after 2 fixes (look-ahead leak in higher-timeframe EMA; faked warm-up mask removed; pandas-3 timestamps) |
 | S05 | 2026-11-29 | 30dd3b4 | One strategy state machine; Active-only live loading once from the real strategy home; parked excluded; 4 tests pass | Pass after 1 fix (live read a throwaway state folder, so nothing would load) |
 | S06 | 2026-11-29 | 37e5188 | Owner EMA13xEMA20 and EMA13xEMA200 entries (near cross next open; far cross limit at previous EMA13); owner pullback last-swing stop; 5 tests pass; old vs new simulate identical on 16 fixture cases | Pass after 2 fixes (far-cross fill is the owner's limit at previous EMA13; stop is the owner pullback last-swing; EMA200 milestone entry added; research simulate semantics restored) |
-| S07 | 2026-11-29 | this commit | Owner exits (EMA200-ahead target, EMA20-close exit, pullback stop) and short cut-off/square-off settings; owner/ema13x20.json with 4 Draft strategies; 6 tests pass; old vs new simulate identical | Pass (no fixes; defaults reproduce the old 14:45/15:15 behaviour exactly) |
+| S07 | 2026-11-29 | 72f79a9 | Owner exits (EMA200-ahead target, EMA20-close exit, pullback stop) and short cut-off/square-off settings; owner/ema13x20.json with 4 Draft strategies; 6 tests pass; old vs new simulate identical | Pass (no fixes; defaults reproduce the old 14:45/15:15 behaviour exactly) |
+| S08 | 2026-11-29 | this commit | Fidelity review (caught, missed, extra, skipped-correctly, unreviewed) with candle values; all four owner strategies; far-cross entry via owner limit fill; reviewed_windows.csv format defined; 4 tests pass | Pass after 1 fix (milestone strategies and crosses included; blank owner rows skipped) |
 
 ## Next session
 
-S08 — Fidelity answer key
+S09
 
 ## Open issues
 
