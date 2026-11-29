@@ -53,11 +53,12 @@
 | S27 | 2026-11-29 | 54e473e | drift.py per SPECS: avg net R, no decision before 20 closed trades, last 30, fixed-seed bootstrap 5th percentile; mutes phone alerts only (lifecycle untouched) via alerts_muted(); recovery proposed after 20 in-band trades, cleared only by owner approval; 4 tests pass | Pass after 1 Claude fix (tests wrote databases to a fixed repo path that a second run could not reuse) |
 | S28 | 2026-11-29 | 2ae6b6c | api package on the stdlib: token-protected read endpoints (signals, stocks, strategies, processes, why, health) + SSE events, openapi.json and offline /docs, 127.0.0.1 default; pbkdf2-hashed revocable device tokens; worker pushes Active, unmuted, non-catch-up notes via ntfy with a cursor and runs the paper tracker with the strategy timeframe's EMA20; 13 tests pass | Pass after 1 Claude addition (engine notes now carry a title and entry/stop/target message, so phone pushes are readable) |
 | S29 | 2026-11-29 | f098670 | API writes: strategy state (S05 transition, next candle), Took/Skip, drift recovery approval, process control; 2-minute single-use confirmations via app, gplm approve/pending or ntfy one-time action URL; Idempotency-Key replay; audit events; CSRF for browser origins; 5 tests pass | Pass after 1 Claude fix (POST to a read endpoint returned 404 instead of 405; S28 route test widened for the new write routes) |
-| S30 | 2026-11-29 | this commit | mcp_server.py: stdlib MCP (JSON-RPC over stdio) as an API client with a revocable token; 7 read tools, 4 write tools that only create confirmations, no confirm tool; tests pass; checked end to end over stdio | Pass after 1 Claude fix (Codex could not run its tests; TextIO was imported from collections.abc, so the module would not import) |
+| S30 | 2026-11-29 | c7f6824 | mcp_server.py: stdlib MCP (JSON-RPC over stdio) as an API client with a revocable token; 7 read tools, 4 write tools that only create confirmations, no confirm tool; tests pass; checked end to end over stdio | Pass after 1 Claude fix (Codex could not run its tests; TextIO was imported from collections.abc, so the module would not import) |
+| S31 | 2026-11-29 | this commit | Strategy store: create/edit write immutable versions to the writable home (shipped library untouched); an edit is a new Draft while the running version keeps running; look-ahead (negative lag, forward functions) and missing exits rejected with the field named; API create/edit audited and idempotent; 4 tests pass | Pass after 1 Claude fix (history_of now lists the new immutable versions; S05 test updated to the S31 rule that edits do not replace the running version) |
 
 ## Next session
 
-S31
+S32
 
 ## Open issues
 

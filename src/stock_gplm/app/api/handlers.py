@@ -24,6 +24,8 @@ from .auth import TokenStore
 IST = ZoneInfo("Asia/Kolkata")
 JSON_HEADERS = {"Content-Type": "application/json; charset=utf-8"}
 _STOCK_PATH = re.compile(r"^/api/v1/stocks/([^/]+)$")
+_STRATEGY_PATH = re.compile(r"^/api/v1/strategies/([^/]+)$")
+_STRATEGY_VERSIONS_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/versions$")
 _STRATEGY_STATE_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/state$")
 _SIGNAL_ACTION_PATH = re.compile(r"^/api/v1/signals/([^/]+)/(took|skip)$")
 _DRIFT_APPROVAL_PATH = re.compile(r"^/api/v1/drift/([^/]+)/([^/]+)/approve-recovery$")
@@ -117,6 +119,9 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return stock(context, match.group(1))
     if path == "/api/v1/strategies":
         return strategies(context)
+    match = _STRATEGY_PATH.fullmatch(path)
+    if match:
+        return strategy_versions(context, unquote(match.group(1)))
     if path == "/api/v1/processes":
         return processes(context)
     if path == "/api/v1/why":
@@ -210,6 +215,27 @@ def strategies(context: ApiContext) -> Response:
     return _json(200, {"strategies": rows})
 
 
+def strategy_versions(context: ApiContext, strategy_id: str) -> Response:
+    versions = context.strategy_library.versions_of(strategy_id)
+    if not versions:
+        return _json(404, {"error": f"unknown strategy {strategy_id}"})
+    state_row = (context.strategy_library.state().get("strategies") or {}).get(strategy_id) or {}
+    saved_versions = state_row.get("versions") or {}
+    rows = []
+    for strategy in versions:
+        saved = saved_versions.get(f"{strategy.version}:{strategy.sha256}") or {}
+        transitions = list(saved.get("transitions") or [])
+        rows.append({
+            "id": strategy.id,
+            "version": strategy.version,
+            "definition_sha256": strategy.sha256,
+            "state": strategy.state,
+            "last_transition": transitions[-1] if transitions else None,
+            "definition": strategy.doc,
+        })
+    return _json(200, {"id": strategy_id, "versions": rows})
+
+
 def processes(context: ApiContext) -> Response:
     latest: dict[str, dict[str, Any]] = {}
     readiness: dict[str, Any] | None = None
@@ -291,39 +317,82 @@ def _handle_write(
             _audit(context, device_id, "idempotency_replay", {"path": path}, "replayed", replay)
             return replay
 
-    match = _SIGNAL_ACTION_PATH.fullmatch(path)
-    if match:
-        response = _record_signal_action(context, unquote(match.group(1)), match.group(2), body, device_id)
+    direct_action: str | None = None
+    direct_args: dict[str, Any] = {}
+    if path == "/api/v1/strategies":
+        direct_action = "strategy_create"
+        direct_args = {"strategy_id": str(body.get("id", ""))}
+        try:
+            strategy = context.strategy_library.create(body)
+            response = _json(201, {"strategy": _created_strategy(strategy)})
+            direct_result = "created"
+        except (TypeError, ValueError, StrategyConfigError) as exc:
+            response = _json(400, {"error": str(exc)})
+            direct_result = "rejected"
     else:
-        action: str | None = None
-        args: dict[str, Any] = {}
-        match = _STRATEGY_STATE_PATH.fullmatch(path)
+        version_match = _STRATEGY_VERSIONS_PATH.fullmatch(path)
+        if version_match:
+            direct_action = "strategy_edit"
+            strategy_id = unquote(version_match.group(1))
+            direct_args = {"strategy_id": strategy_id}
+            try:
+                if "changes" in body:
+                    extras = set(body) - {"changes"}
+                    if extras:
+                        raise StrategyConfigError(f"unknown field {sorted(extras)[0]}")
+                    changes = body["changes"]
+                else:
+                    changes = body
+                if not isinstance(changes, Mapping):
+                    raise StrategyConfigError("changes must be an object")
+                strategy = context.strategy_library.edit(strategy_id, changes)
+                response = _json(201, {"strategy": _created_strategy(strategy)})
+                direct_result = "created"
+            except (TypeError, ValueError, StrategyConfigError) as exc:
+                response = _json(400, {"error": str(exc)})
+                direct_result = "rejected"
+    if direct_action is not None:
+        _audit(context, device_id, direct_action, direct_args, direct_result, response)
+    else:
+        match = _SIGNAL_ACTION_PATH.fullmatch(path)
         if match:
-            action = "strategy_state"
-            args = {"strategy_id": unquote(match.group(1)), "to_state": body.get("to_state"),
-                    "reason": body.get("reason", "")}
-        match = _DRIFT_APPROVAL_PATH.fullmatch(path)
-        if match:
-            action = "approve_recovery"
-            args = {"strategy_id": unquote(match.group(1)), "version": unquote(match.group(2)),
-                    "reason": body.get("reason", "")}
-        match = _PROCESS_ACTION_PATH.fullmatch(path)
-        if match:
-            action = "process_control"
-            args = {"name": unquote(match.group(1)), "command": match.group(2)}
-        if action is None:
-            read_only = path in {"/api/v1/health", "/api/v1/signals", "/api/v1/strategies", "/api/v1/processes",
-                                 "/api/v1/why", "/api/v1/events"} or bool(_STOCK_PATH.fullmatch(path))
-            response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
-                        else _json(404, {"error": "not_found"}))
-            _audit(context, device_id, "unknown_write", {"path": path}, "rejected", response)
+            response = _record_signal_action(context, unquote(match.group(1)), match.group(2), body, device_id)
         else:
-            response = _request_confirmation(context, device_id, action, args)
+            action: str | None = None
+            args: dict[str, Any] = {}
+            match = _STRATEGY_STATE_PATH.fullmatch(path)
+            if match:
+                action = "strategy_state"
+                args = {"strategy_id": unquote(match.group(1)), "to_state": body.get("to_state"),
+                        "reason": body.get("reason", "")}
+            match = _DRIFT_APPROVAL_PATH.fullmatch(path)
+            if match:
+                action = "approve_recovery"
+                args = {"strategy_id": unquote(match.group(1)), "version": unquote(match.group(2)),
+                        "reason": body.get("reason", "")}
+            match = _PROCESS_ACTION_PATH.fullmatch(path)
+            if match:
+                action = "process_control"
+                args = {"name": unquote(match.group(1)), "command": match.group(2)}
+            if action is None:
+                read_only = path in {"/api/v1/health", "/api/v1/signals", "/api/v1/processes",
+                                     "/api/v1/why", "/api/v1/events"} or bool(_STOCK_PATH.fullmatch(path)) \
+                    or bool(_STRATEGY_PATH.fullmatch(path))
+                response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
+                            else _json(404, {"error": "not_found"}))
+                _audit(context, device_id, "unknown_write", {"path": path}, "rejected", response)
+            else:
+                response = _request_confirmation(context, device_id, action, args)
 
     if idempotency_key:
         _audit(context, device_id, "idempotency_result", {"key": idempotency_key, "path": path},
                "stored", response, idempotency_key=idempotency_key)
     return response
+
+
+def _created_strategy(strategy: Any) -> dict[str, Any]:
+    return {"id": strategy.id, "version": strategy.version, "state": strategy.state,
+            "definition_sha256": strategy.sha256, "definition": strategy.doc}
 
 
 def _record_signal_action(

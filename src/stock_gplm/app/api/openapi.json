@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM API", "version": "1.1.0"},
+  "info": {"title": "Stock GPLM API", "version": "1.2.0"},
   "servers": [{"url": "http://127.0.0.1:8766"}],
   "components": {
     "securitySchemes": {
@@ -19,6 +19,11 @@
         "paper_trades": {"type": "array", "items": {"type": "object"}}
       }},
       "Strategies": {"type": "object", "required": ["strategies"], "properties": {"strategies": {"type": "array", "items": {"type": "object", "required": ["id", "state", "version", "last_transition", "drift_alerts_muted", "paper"]}}}},
+      "StrategyVersion": {"type": "object", "required": ["id", "version", "definition_sha256", "state", "definition"], "properties": {
+        "id": {"type": "string"}, "version": {"type": "integer", "minimum": 1}, "definition_sha256": {"type": "string"},
+        "state": {"enum": ["Draft", "Backtested", "Shadow", "Active", "Paused", "Retired"]},
+        "last_transition": {"type": ["object", "null"]}, "definition": {"type": "object"}
+      }},
       "Processes": {"type": "object", "required": ["processes", "oracle_readiness"], "properties": {"processes": {"type": "array", "items": {"type": "object"}}, "oracle_readiness": {"type": ["object", "null"]}}},
       "Why": {"type": "object", "required": ["ok", "trace", "first_failing_condition"], "properties": {"ok": {"const": true}, "trace": {"type": "object"}, "first_failing_condition": {}}},
       "Confirmation": {"type": "object", "required": ["confirmation_id", "action", "args", "requested_by", "created", "expires"], "properties": {
@@ -42,7 +47,15 @@
     "/api/v1/stocks/{symbol}": {"get": {"summary": "Stock candles, signals, fires, and paper trades", "parameters": [
       {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}}
     ], "responses": {"200": {"description": "Stock detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Stock"}}}}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/strategies": {"get": {"summary": "Strategy lifecycle, drift, and paper summary", "responses": {"200": {"description": "Strategy list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Strategies"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/strategies": {
+      "get": {"summary": "Strategy lifecycle, drift, and paper summary", "responses": {"200": {"description": "Strategy list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Strategies"}}}}, "401": {"description": "Unknown or revoked token"}}},
+      "post": {"summary": "Create immutable strategy version 1 in Draft", "parameters": [{"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}}, "responses": {"201": {"description": "Draft strategy created"}, "400": {"description": "Invalid strategy"}, "401": {"description": "Unknown or revoked token"}}}
+    },
+    "/api/v1/strategies/{id}": {"get": {"summary": "All immutable versions and lifecycle state of one strategy", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Strategy versions"}, "404": {"description": "Unknown strategy"}}}},
+    "/api/v1/strategies/{id}/versions": {"post": {"summary": "Create the next immutable Draft version", "parameters": [
+      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
+    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["changes"], "properties": {"changes": {"type": "object"}}, "additionalProperties": false}}}}, "responses": {"201": {"description": "Draft version created"}, "400": {"description": "Invalid change"}, "404": {"description": "Unknown strategy"}}}},
     "/api/v1/processes": {"get": {"summary": "Supervisor processes and Oracle readiness", "responses": {"200": {"description": "Process list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Processes"}}}}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/why": {"get": {"summary": "Stored trace for a fired signal", "parameters": [
       {"name": "symbol", "in": "query", "required": true, "schema": {"type": "string"}},

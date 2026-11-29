@@ -59,11 +59,13 @@ def test_definition_edit_returns_strategy_to_draft(tmp_path: Path) -> None:
     _promote_active(library, "alpha")
 
     path = library.copy_for_edit("alpha", {"name": "edited alpha"})
-    edited = library.load(record=False).strategies["alpha"]
+    # S31: the edit is a new Draft version; the running (Active) version keeps running until v2 is promoted
+    versions = {v.version: v.state for v in library.versions_of("alpha")}
+    running = library.load(record=False).strategies["alpha"]
 
     assert path.is_file()
-    assert edited.version == 2
-    assert edited.state == "Draft"
+    assert versions == {1: "Active", 2: "Draft"}
+    assert (running.version, running.state) == (1, "Active")
 
 
 def test_live_loads_each_active_id_once_and_never_reads_parked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

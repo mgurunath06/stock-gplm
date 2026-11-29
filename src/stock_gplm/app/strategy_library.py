@@ -55,6 +55,10 @@ _KNOWN = {"contract", "id", "version", "origin", "reference_id", "interpretation
           "description", "direction", "entry", "exit", "params", "applicability", "fidelity", "assumptions",
           "requires", "blocked", "enabled", "provenance", "evidence", "original_text", "parent", "tags", "benchmark",
           "method", "notes"}
+_EXIT_KNOWN = {"profile", "max_hold_bars", "stop_atr", "target_atr", "trail_atr", "when", "stop_pct",
+               "target_pct", "overnight", "target_ema", "min_rr", "swing_stop", "pullback_stop", "ema_regime",
+               "entry_cutoff", "square_off"}
+_APPLICABILITY_KNOWN = {"symbols", "timeframes", "regimes", "groups"}
 DEFAULT_EXIT = {"max_hold_bars": 10, "stop_atr": None, "target_atr": None, "trail_atr": None, "when": None}
 DEFAULT_PROFILE = {"max_hold_bars": 10, "stop_atr": 2.0, "target_atr": 3.0, "trail_atr": None, "when": None}
 
@@ -222,7 +226,13 @@ def validate(doc: Mapping[str, Any]) -> tuple[tuple | None, tuple | None, dict[s
             raise StrategyConfigError(f"missing {k}")
     unknown = set(doc) - _KNOWN
     if unknown:
-        raise StrategyConfigError(f"unknown fields {sorted(unknown)}")
+        raise StrategyConfigError(f"unknown field {sorted(unknown)[0]}")
+    applicability = doc.get("applicability") or {}
+    if not isinstance(applicability, Mapping):
+        raise StrategyConfigError("applicability must be an object")
+    unknown_applicability = set(applicability) - _APPLICABILITY_KNOWN
+    if unknown_applicability:
+        raise StrategyConfigError(f"unknown field applicability.{sorted(unknown_applicability)[0]}")
     if doc["origin"] not in ORIGINS:
         raise StrategyConfigError(f"origin must be one of {ORIGINS}")
     if doc.get("direction") not in ("long", "short"):
@@ -249,14 +259,24 @@ def validate(doc: Mapping[str, Any]) -> tuple[tuple | None, tuple | None, dict[s
     try:
         enode = dsl.parse(entry)
         ex = doc.get("exit") or {}
+        if not isinstance(ex, Mapping):
+            raise StrategyConfigError("exit must be an object")
+        unknown_exit = set(ex) - _EXIT_KNOWN
+        if unknown_exit:
+            raise StrategyConfigError(f"unknown field exit.{sorted(unknown_exit)[0]}")
         xnode = dsl.parse(ex["when"]) if ex.get("when") else None
     except dsl.DSLError as exc:
         raise StrategyConfigError(f"expression error: {exc}") from exc
+    _reject_future_bars(enode, "entry", params)
+    if xnode is not None:
+        _reject_future_bars(xnode, "exit.when", params)
     used = dsl.params_used(enode) | (dsl.params_used(xnode) if xnode else set())
     missing = used - {k.lower() for k in params}
     if missing:
         raise StrategyConfigError(f"parameters used but not declared: {sorted(missing)}")
     ex = doc["exit"]
+    if not _has_exit(ex):
+        raise StrategyConfigError("exit: at least one stop, target, time limit, trail, or exit.when is required")
     hold = ex.get("max_hold_bars")
     if not isinstance(hold, int) or not 1 <= hold <= 2000:
         raise StrategyConfigError("exit.max_hold_bars must be an integer 1..2000")
@@ -321,6 +341,68 @@ def validate(doc: Mapping[str, Any]) -> tuple[tuple | None, tuple | None, dict[s
     return enode, xnode, needs
 
 
+def _has_exit(ex: Mapping[str, Any]) -> bool:
+    return bool(
+        ex.get("when")
+        or (isinstance(ex.get("max_hold_bars"), int) and ex.get("max_hold_bars", 0) > 0)
+        or any(ex.get(key) is not None for key in ("stop_atr", "target_atr", "trail_atr", "stop_pct",
+                                                    "target_pct", "target_ema"))
+        or any(ex.get(key) for key in ("swing_stop", "pullback_stop", "ema_regime"))
+    )
+
+
+def _has_explicit_exit(raw: Any) -> bool:
+    if not isinstance(raw, Mapping):
+        return False
+    return bool(
+        raw.get("when")
+        or (isinstance(raw.get("max_hold_bars"), int) and raw.get("max_hold_bars", 0) > 0)
+        or any(raw.get(key) is not None for key in ("stop_atr", "target_atr", "trail_atr", "stop_pct",
+                                                     "target_pct", "target_ema"))
+        or any(raw.get(key) for key in ("swing_stop", "pullback_stop", "ema_regime"))
+    )
+
+
+def _static_number(node: tuple, params: Mapping[str, Any]) -> float | None:
+    kind = node[0]
+    if kind == "num":
+        return float(node[1])
+    if kind == "param":
+        spec = params.get(node[1])
+        value = spec.get("default") if isinstance(spec, Mapping) else None
+        return float(value) if isinstance(value, (int, float)) else None
+    if kind == "neg":
+        value = _static_number(node[1], params)
+        return -value if value is not None else None
+    if kind == "bin":
+        left, right = _static_number(node[2], params), _static_number(node[3], params)
+        if left is None or right is None:
+            return None
+        try:
+            return {"+": left + right, "-": left - right, "*": left * right,
+                    "/": left / right}[node[1]]
+        except ZeroDivisionError:
+            return None
+    return None
+
+
+def _reject_future_bars(node: tuple, field_name: str, params: Mapping[str, Any]) -> None:
+    """Reject every DSL construct that can address a bar after the current one."""
+    kind = node[0]
+    if kind == "lag":
+        offset = _static_number(node[2], params)
+        if offset is None:
+            raise StrategyConfigError(f"{field_name}: lag offset must be a non-negative constant")
+        if offset < 0:
+            raise StrategyConfigError(f"{field_name}: negative lag {offset:g} reads a future bar")
+    if kind == "call" and node[1] in {"lead", "future", "centered", "centered_window"}:
+        raise StrategyConfigError(f"{field_name}: {node[1]}() reads future bars")
+    children = node[2] if kind == "call" else node[1:]
+    for child in children:
+        if isinstance(child, tuple) and child and isinstance(child[0], str):
+            _reject_future_bars(child, field_name, params)
+
+
 def _iter_files(root: Path) -> Iterable[Path]:
     if not root.is_dir():
         return []
@@ -339,6 +421,7 @@ class LoadResult:
     invalid: list[dict[str, Any]]
     changes: list[dict[str, Any]]
     shadowed: list[dict[str, Any]]
+    versions: dict[str, list[StrategyDef]] = field(default_factory=dict)
 
     def summary(self) -> dict[str, Any]:
         by_origin: dict[str, int] = {}
@@ -373,13 +456,17 @@ class StrategyLibrary:
 
     def strategy_state(self, sid: str, version: int, definition_sha256: str) -> str:
         entry = (self.state().get("strategies") or {}).get(sid) or {}
+        version_entry = (entry.get("versions") or {}).get(_version_key(version, definition_sha256))
+        if version_entry is not None:
+            value = version_entry.get("state", "Draft")
+            return value if value in STRATEGY_STATES else "Draft"
         if entry.get("version") != version or entry.get("definition_sha256") != definition_sha256:
             return "Draft"
-        value = entry.get("state", "Draft")
+        value = entry.get("state", "Draft")  # pre-S31 state.json compatibility
         return value if value in STRATEGY_STATES else "Draft"
 
     def transition(self, sid: str, to_state: str, *, effective_from_bar: str,
-                   actor: str, reason: str) -> TransitionRecord:
+                   actor: str, reason: str, version: int | None = None) -> TransitionRecord:
         """Apply one legal lifecycle transition and append its immutable audit record."""
         if to_state not in STRATEGY_STATES:
             raise StrategyConfigError(f"unknown strategy state {to_state!r}")
@@ -390,9 +477,12 @@ class StrategyLibrary:
         if not str(reason).strip():
             raise StrategyConfigError("reason is required")
 
-        strategy = self.load(record=False).strategies.get(sid)
+        available = self.versions_of(sid)
+        strategy = next((item for item in available if item.version == version), None) if version is not None else \
+            (available[-1] if available else None)
         if strategy is None:
-            raise StrategyConfigError(f"unknown strategy {sid}")
+            suffix = f" version {version}" if version is not None else ""
+            raise StrategyConfigError(f"unknown strategy {sid}{suffix}")
         if to_state not in LEGAL_TRANSITIONS[strategy.state]:
             raise StrategyConfigError(f"illegal strategy transition {strategy.state} -> {to_state}")
 
@@ -401,13 +491,25 @@ class StrategyLibrary:
         state = self.state()
         strategies = state.setdefault("strategies", {})
         previous = strategies.get(sid) or {}
-        transitions = list(previous.get("transitions") or [])
+        key = _version_key(strategy.version, strategy.sha256)
+        version_rows = dict(previous.get("versions") or {})
+        old_version_row = version_rows.get(key) or {}
+        transitions = list(old_version_row.get("transitions") or [])
         transitions.append(record.as_dict())
-        strategies[sid] = {
+        version_rows[key] = {
             "state": to_state,
             "version": strategy.version,
             "definition_sha256": strategy.sha256,
             "transitions": transitions,
+        }
+        all_transitions = list(previous.get("transitions") or [])
+        all_transitions.append(record.as_dict())
+        strategies[sid] = {
+            "state": to_state,
+            "version": strategy.version,
+            "definition_sha256": strategy.sha256,
+            "transitions": all_transitions,
+            "versions": version_rows,
         }
         self._save_json(self.writable / "state.json", state)
         return record
@@ -439,37 +541,58 @@ class StrategyLibrary:
                         continue
                     found.setdefault(str(doc.get("id")), []).append((prio, doc, str(path), str(root)))
         strategies: dict[str, StrategyDef] = {}
+        all_versions: dict[str, list[StrategyDef]] = {}
         shadowed: list[dict[str, Any]] = []
         st = self.state()
         disabled, enabled = set(st.get("disabled", [])), set(st.get("enabled", []))
         for sid, cands in found.items():
-            cands.sort(key=lambda x: x[0])
-            top = cands[-1][0]
-            same = [c for c in cands if c[0] == top]
-            if len(same) > 1:
-                invalid.append({"path": ", ".join(c[2] for c in same), "id": sid,
-                                "error": "duplicate id inside one library root"})
+            by_version: dict[int, list[tuple[int, dict[str, Any], str, str]]] = {}
+            for candidate in cands:
+                try:
+                    version = int(candidate[1].get("version") or 1)
+                except (TypeError, ValueError):
+                    invalid.append({"path": candidate[2], "id": sid, "error": "version must be a positive integer"})
+                    continue
+                if version < 1:
+                    invalid.append({"path": candidate[2], "id": sid, "error": "version must be a positive integer"})
+                    continue
+                by_version.setdefault(version, []).append(candidate)
+            definitions: list[StrategyDef] = []
+            for version, version_cands in sorted(by_version.items()):
+                version_cands.sort(key=lambda item: item[0])
+                top = version_cands[-1][0]
+                same = [item for item in version_cands if item[0] == top]
+                if len(same) > 1:
+                    invalid.append({"path": ", ".join(item[2] for item in same), "id": sid,
+                                    "error": f"duplicate id and version {version} inside one library root"})
+                    continue
+                prio, doc, path, root = same[0]
+                for candidate in version_cands[:-1]:
+                    shadowed.append({"id": sid, "version": version, "default_path": candidate[2],
+                                     "override_path": path})
+                try:
+                    enode, xnode, needs = validate(doc)
+                except StrategyConfigError as exc:
+                    invalid.append({"path": path, "id": sid, "error": str(exc)})
+                    continue
+                en = bool(doc.get("enabled", True))
+                if sid in disabled:
+                    en = False
+                if sid in enabled:
+                    en = True
+                definition_sha256 = sha(doc)
+                lifecycle = self.strategy_state(sid, version, definition_sha256)
+                definitions.append(StrategyDef(doc, path, root, enode, xnode, version, definition_sha256, en, needs,
+                                                  lifecycle))
+            if not definitions:
                 continue
-            prio, doc, path, root = same[0]
-            for c in cands[:-1]:
-                shadowed.append({"id": sid, "default_path": c[2], "override_path": path})
-            try:
-                enode, xnode, needs = validate(doc)
-            except StrategyConfigError as exc:
-                invalid.append({"path": path, "id": sid, "error": str(exc)})
-                continue
-            en = bool(doc.get("enabled", True))
-            if sid in disabled:
-                en = False
-            if sid in enabled:
-                en = True
-            definition_sha256 = sha(doc)
-            version = int(doc.get("version") or 1)
-            lifecycle = self.strategy_state(sid, version, definition_sha256)
-            strategies[sid] = StrategyDef(doc, path, root, enode, xnode, version, definition_sha256, en, needs,
-                                           lifecycle)
-        changes = self._record_versions(strategies) if record else []
-        return LoadResult(strategies, invalid, changes, shadowed)
+            definitions.sort(key=lambda item: item.version)
+            all_versions[sid] = definitions
+            running = [item for item in definitions if item.state in {"Shadow", "Active"}]
+            strategies[sid] = max(running or definitions, key=lambda item: item.version)
+        changes = self._record_versions({f"{sid}:{item.version}": item for sid, items in all_versions.items()
+                                         for item in items}) if record else []
+        return LoadResult(strategies, invalid, changes, shadowed, all_versions)
 
     def _record_versions(self, strategies: Mapping[str, StrategyDef]) -> list[dict[str, Any]]:
         try:
@@ -519,6 +642,82 @@ class StrategyLibrary:
         self._save_json(path, d)
         return path
 
+    def create(self, doc: Mapping[str, Any]) -> StrategyDef:
+        """Create immutable user version 1 in Draft without touching shipped roots."""
+        raw = copy.deepcopy(dict(doc))
+        sid = str(raw.get("id") or "")
+        if not sid:
+            raise StrategyConfigError("missing id")
+        if self.versions_of(sid):
+            raise StrategyConfigError(f"strategy {sid} already exists")
+        if "version" in raw and raw["version"] != 1:
+            raise StrategyConfigError("version must be 1 when creating a strategy")
+        if not _has_explicit_exit(raw.get("exit")):
+            raise StrategyConfigError("exit: at least one stop, target, time limit, trail, or exit.when is required")
+        raw["version"] = 1
+        raw.setdefault("origin", "USER_DEFINED")
+        doc_v1 = normalize(raw)
+        enode, xnode, needs = validate(doc_v1)
+        definition_sha256 = sha(doc_v1)
+        path = self._version_path(sid, 1, definition_sha256)
+        if path.exists():
+            raise StrategyConfigError(f"strategy version file already exists: {path.name}")
+        self._save_json(path, doc_v1)
+        definition = StrategyDef(doc_v1, str(path), str(self.writable), enode, xnode, 1, definition_sha256,
+                                 bool(doc_v1.get("enabled", True)), needs, "Draft")
+        self._record_versions({sid: definition})
+        self._record_draft(definition)
+        return definition
+
+    def edit(self, sid: str, changes: Mapping[str, Any]) -> StrategyDef:
+        """Write an immutable next version in Draft; the running version is unchanged."""
+        versions = self.versions_of(sid)
+        if not versions:
+            raise StrategyConfigError(f"unknown strategy {sid}")
+        current = versions[-1]
+        doc = copy.deepcopy(current.doc)
+        doc["parent"] = {"id": sid, "version": current.version, "origin": current.origin,
+                         "sha256": current.sha256, "path": current.path}
+        doc["origin"] = "USER_DEFINED"
+        doc["version"] = current.version + 1
+        for key, value in changes.items():
+            if key in {"id", "version"}:
+                raise StrategyConfigError(f"{key} cannot be changed")
+            _set_path(doc, key, value)
+        if not _has_explicit_exit(doc.get("exit")):
+            raise StrategyConfigError("exit: at least one stop, target, time limit, trail, or exit.when is required")
+        normalized = normalize(doc)
+        enode, xnode, needs = validate(normalized)
+        definition_sha256 = sha(normalized)
+        path = self._version_path(sid, current.version + 1, definition_sha256)
+        if path.exists():
+            raise StrategyConfigError(f"strategy version file already exists: {path.name}")
+        self._save_json(path, normalized)
+        definition = StrategyDef(normalized, str(path), str(self.writable), enode, xnode, current.version + 1,
+                                 definition_sha256, bool(normalized.get("enabled", True)), needs, "Draft")
+        self._record_versions({sid: definition})
+        self._record_draft(definition)
+        return definition
+
+    def versions_of(self, sid: str) -> list[StrategyDef]:
+        return list(self.load(record=False).versions.get(sid, []))
+
+    def _version_path(self, sid: str, version: int, definition_sha256: str) -> Path:
+        return self.writable / "user" / _safe(sid) / f"v{version}-{definition_sha256[:12]}.json"
+
+    def _record_draft(self, strategy: StrategyDef) -> None:
+        state = self.state()
+        strategies = state.setdefault("strategies", {})
+        previous = strategies.get(strategy.id) or {}
+        version_rows = dict(previous.get("versions") or {})
+        version_rows[_version_key(strategy.version, strategy.sha256)] = {
+            "state": "Draft", "version": strategy.version, "definition_sha256": strategy.sha256,
+            "transitions": [],
+        }
+        previous["versions"] = version_rows
+        strategies[strategy.id] = previous
+        self._save_json(self.writable / "state.json", state)
+
     def save_discovered(self, doc: Mapping[str, Any]) -> tuple[str, bool]:
         """Persist an ML/AI discovery; deduplicate equivalent rules. Returns (id, created)."""
         d = normalize(doc)
@@ -551,28 +750,11 @@ class StrategyLibrary:
         dis, en = set(st.get("disabled", [])), set(st.get("enabled", []))
         (en if flag else dis).add(sid)
         (dis if flag else en).discard(sid)
-        self._save_json(self.writable / "state.json", {"disabled": sorted(dis), "enabled": sorted(en)})
+        st["disabled"], st["enabled"] = sorted(dis), sorted(en)
+        self._save_json(self.writable / "state.json", st)
 
     def copy_for_edit(self, sid: str, changes: Mapping[str, Any] | None = None) -> Path:
-        cur = self.load(record=False).strategies.get(sid)
-        if cur is None:
-            raise StrategyConfigError(f"unknown strategy {sid}")
-        doc = copy.deepcopy(cur.doc)
-        doc["parent"] = {"id": sid, "version": cur.version, "origin": cur.origin, "sha256": cur.sha256,
-                         "path": cur.path}
-        doc["origin"] = "USER_DEFINED"
-        doc["version"] = cur.version + 1
-        for k, v in (changes or {}).items():
-            _set_path(doc, k, v)
-        validate(normalize(doc))
-        cur_path = Path(cur.path)
-        if cur_path.is_file() and self.writable.resolve() in cur_path.resolve().parents:
-            # already an editable copy: update it in place (the previous version stays in .history)
-            raw = json.loads(cur_path.read_text(encoding="utf-8-sig"))
-            if isinstance(raw, dict) and "strategies" not in raw:
-                self._save_json(cur_path, normalize(doc))
-                return cur_path
-        return self.save(doc, "user")
+        return Path(self.edit(sid, changes or {}).path)
 
     def restore(self, sid: str) -> list[str]:
         """Archive writable-root copies of ``sid`` so the shipped default is effective again."""
@@ -595,11 +777,23 @@ class StrategyLibrary:
         return moved
 
     def history_of(self, sid: str) -> list[dict[str, Any]]:
-        return self._registry().get(sid, {}).get("versions", [])
+        """Every known version: the load-time registry plus S31 immutable user versions not yet registered."""
+        rows = [dict(row) for row in self._registry().get(sid, {}).get("versions", [])]
+        seen = {row.get("sha256") for row in rows}
+        for version in self.versions_of(sid):
+            if version.sha256 not in seen:
+                rows.append({"version": version.version, "sha256": version.sha256, "path": str(version.path),
+                             "origin": version.doc.get("origin"), "state": version.state})
+                seen.add(version.sha256)
+        return sorted(rows, key=lambda row: int(row.get("version") or 0))
 
 
 def _safe(sid: str) -> str:
     return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in sid)
+
+
+def _version_key(version: int, definition_sha256: str) -> str:
+    return f"{version}:{definition_sha256}"
 
 
 def _set_path(doc: dict[str, Any], dotted: str, value: Any) -> None:
