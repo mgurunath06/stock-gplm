@@ -1,0 +1,19 @@
+[Unit]
+Description=Stock GPLM Shoonya live collector
+After=network-online.target
+Wants=network-online.target
+PartOf=gplm-market.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/gplm-live
+Environment="PYTHONPATH=/home/ubuntu/gplm-live:/home/ubuntu/StockGPLMDownloads/scripts" "PYTHONUNBUFFERED=1"
+ExecStart=/home/ubuntu/stock-gplm-venv/bin/python /home/ubuntu/gplm-live/live_collector.py
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=gplm-market.target

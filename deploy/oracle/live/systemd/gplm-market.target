@@ -1,0 +1,5 @@
+[Unit]
+Description=Stock GPLM market-hours services
+Wants=gplm-collector.service gplm-reconcile.service
+After=network-online.target
+StopWhenUnneeded=no

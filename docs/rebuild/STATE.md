@@ -39,11 +39,12 @@
 | S13 | 2026-11-29 | ab91d0b | Live strategies panel: GET /api/strategies, owner-only POST /api/strategies/<id>/state via StrategyLibrary.transition (audited, effective next candle); live loads Shadow and Active, reloads state at the effective candle without restart; Shadow never notifies (guard in add_note); 4 tests pass | Pass after 1 Claude fix (effective-bar check compared 'YYYY-MM-DD HH:MM' with 'YYYY-MM-DDTHH:MM', so same-day changes would only apply the next day; older live tests restored) |
 | S14 | 2026-11-29 | 9f4902b | 60-session warm-up from settings (live.minute_history_sessions); restart notifies signals younger than one bar exactly once (persisted notified.json); short cut-off/square-off from settings, strategy values win; Active shorts alert like longs; parity replays shorts; 4+1 tests pass | Pass after 1 Claude fix (live had switched the watchlist load to a 60-session minute-only read, which would have dropped the daily history that 1d/1w/1mo rules need; parity extended to shorts) |
 | S15 | 2026-11-29 | 5337fe1 | Oracle collector on the Shoonya WebSocket (touchline): every tick to append-only raw-ticks.jsonl, completed minutes to append-only raw-bars.jsonl, reconnect gap events; never writes bars.jsonl; 2 tests pass. Deploy only together with S16 | Pass (no fixes; Claude checked start_websocket/subscribe signatures against the NorenRestApiPy installed on Oracle) |
-| S16 | 2026-11-29 | this commit | reconcile.py is the sole writer of bars.jsonl (append-only, correction lines, source/retrieved_at/patch_reason); REST only for gap, stale, suspicious and an EOD sample within a shared token bucket; PC Stream reads only bars.jsonl, newest line per symbol/minute; 4 tests pass | Pass after 1 Claude fix (live lab appended a correction as a second bar for the same minute; it now replaces the minute in place) |
+| S16 | 2026-11-29 | 364deae | reconcile.py is the sole writer of bars.jsonl (append-only, correction lines, source/retrieved_at/patch_reason); REST only for gap, stale, suspicious and an EOD sample within a shared token bucket; PC Stream reads only bars.jsonl, newest line per symbol/minute; 4 tests pass | Pass after 1 Claude fix (live lab appended a correction as a second bar for the same minute; it now replaces the minute in place) |
+| S17 | 2026-11-29 | this commit | systemd units (collector, reconciler, market target, calendar gate, 08:30 IST timer); gate handles holidays, trading days, Muhurat hours, missing calendar, Dec reminder; NSE 2026 calendar updated; 7 tests pass; install steps in docs/rebuild/deploy/phase1-oracle-S15-S17.md | Pass after 1 Claude fix (Codex removed the 15 Jan 2026 holiday; NSE did declare it, circular CD72233, so it is restored) |
 
 ## Next session
 
-S17
+S18
 
 ## Open issues
 

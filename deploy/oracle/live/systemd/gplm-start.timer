@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Stock GPLM NSE calendar gate at 08:30 IST
+
+[Timer]
+OnCalendar=*-*-* 08:30:00 Asia/Kolkata
+Persistent=true
+AccuracySec=1s
+Unit=gplm-calendar-gate.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Stock GPLM NSE calendar start gate
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/ubuntu/stock-gplm-venv/bin/python /usr/local/lib/stock-gplm/gplm-calendar-gate.py --calendar-dir /home/ubuntu/gplm-live/config/calendar
+StandardOutput=journal
+StandardError=journal

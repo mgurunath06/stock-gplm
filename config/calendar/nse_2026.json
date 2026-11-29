@@ -1,8 +1,8 @@
 {
-  "source": "NSE 2026 Equities holiday page; manually curated 2026-10-30",
+  "source": "NSE capital-market circular NSE/CMTR/71775, the 15 Jan 2026 Maharashtra civic-election holiday (NSE circular CD72233, 12 Jan 2026), and Muhurat circular NSE/CMTR/76941",
   "source_url": "https://www.nseindia.com/resources/exchange-communication-holidays",
   "closed_dates": ["2026-01-15","2026-01-26","2026-03-03","2026-03-26","2026-03-31","2026-04-03","2026-04-14","2026-05-01","2026-05-28","2026-06-26","2026-09-14","2026-10-02","2026-10-20","2026-11-10","2026-11-24","2026-12-25"],
   "special_sessions": {
-    "2026-11-08": {"type":"MUHURAT","start":null,"end":null,"collect_after":null,"note":"Do not fetch until official session hours are configured"}
+    "2026-11-08": {"type":"MUHURAT","start":"14:05","end":"16:00","collect_after":"14:05","note":"Pre-open 14:05; continuous market 14:20; post-close ends 16:00 IST"}
   }
 }
