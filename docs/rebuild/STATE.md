@@ -67,11 +67,12 @@
 | S37b | 2026-11-29 | c4907c4 | 381 passed | Accepted (no fix needed) |
 | S37a | 2026-11-29 | bd9bd91 | 376 passed | Accepted (no fix needed) |
 | S38 | 2026-11-29 | 27e3080 | 393 passed; local gradlew assembleDebug assembleRelease OK (JDK 21) | Accepted (Claude added gradle-wrapper.jar; secret scan skips build output; CI uses runner SDK, cea68c7) |
-| S39 | 2026-11-29 | this commit | 395 passed; gradlew testDebugUnitTest (4) + assembleDebug OK | Accepted (fix: S37c test double gains devices()). QR scan on the phone deferred to S40 (paste fallback now) |
+| S39 | 2026-11-29 | d9edba2 | 395 passed; gradlew testDebugUnitTest (4) + assembleDebug OK | Accepted (fix: S37c test double gains devices()). QR scan added in S40 |
+| S40 | 2026-11-29 | this commit | 401 passed; gradlew testDebugUnitTest (8) + assembleDebug OK | Accepted (no fix needed; resumed once after Codex usage limit) |
 
 ## Next session
 
-S40
+S41
 
 ## Open issues
 

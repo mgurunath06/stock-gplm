@@ -3,8 +3,13 @@ package com.jaitralabs.stockgplm
 import okhttp3.Interceptor
 import okhttp3.Response
 
+interface DeviceTokenStore {
+    fun load(): String?
+    fun clear()
+}
+
 class ApiAuth(
-    private val tokenStore: SecureTokenStore,
+    private val tokenStore: DeviceTokenStore,
     private val authState: AuthStateMachine,
     private val onUnpaired: () -> Unit,
 ) : Interceptor {
@@ -18,10 +23,14 @@ class ApiAuth(
                 .build()
         }
         val response = chain.proceed(request)
-        if (authState.onHttpStatus(response.code)) {
+        onResponse(response.code)
+        return response
+    }
+
+    fun onResponse(status: Int) {
+        if (authState.onHttpStatus(status)) {
             tokenStore.clear()
             onUnpaired()
         }
-        return response
     }
 }

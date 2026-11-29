@@ -9,7 +9,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class SecureTokenStore(private val context: Context) {
+class SecureTokenStore(private val context: Context) : DeviceTokenStore {
     companion object {
         const val KEY_ALIAS = "stock_gplm_token"
         private const val FILE_NAME = "paired_device.enc"
@@ -28,7 +28,7 @@ class SecureTokenStore(private val context: Context) {
         }
     }
 
-    fun load(): String? = try {
+    override fun load(): String? = try {
         val bytes = context.openFileInput(FILE_NAME).use { it.readBytes() }
         require(bytes.isNotEmpty())
         val ivLength = bytes[0].toInt() and 0xff
@@ -40,7 +40,7 @@ class SecureTokenStore(private val context: Context) {
         null
     }
 
-    fun clear() {
+    override fun clear() {
         context.deleteFile(FILE_NAME)
     }
 

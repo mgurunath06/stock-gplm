@@ -36,7 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
 private val Background = Color(0xFF070B14)
 private val CardColor = Color(0xFF0E1424)
@@ -79,6 +83,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         tokenStore = SecureTokenStore(this)
         pcStore = PairedPcStore(this)
+        if (tokenStore.load() != null && pcStore.api() != null) {
+            BackgroundRefreshScheduler.schedule(this)
+        }
         setContent {
             StockGplmTheme {
                 var paired by remember { mutableStateOf(tokenStore.load() != null) }
@@ -96,6 +103,7 @@ class MainActivity : ComponentActivity() {
                                     onSuccess = { token ->
                                         tokenStore.save(token)
                                         pcStore.saveApi(payload.api)
+                                        BackgroundRefreshScheduler.schedule(this@MainActivity)
                                         paired = true
                                     },
                                     onFailure = { report(it.message ?: "Pairing failed") },
@@ -116,6 +124,13 @@ private fun StockGplmTheme(content: @Composable () -> Unit) {
 
 @Composable
 private fun PairScreen(onPair: (PairingPayload, String, (String) -> Unit) -> Unit) {
+    val context = LocalContext.current
+    val scanner = remember(context) {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        GmsBarcodeScanning.getClient(context, options)
+    }
     var pasted by remember { mutableStateOf("") }
     var pcUrl by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -130,7 +145,30 @@ private fun PairScreen(onPair: (PairingPayload, String, (String) -> Unit) -> Uni
         ) {
             Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Pair Stock GPLM", style = MaterialTheme.typography.headlineSmall)
-                Text("On the PC, open Health → Pair a phone. Paste the QR JSON below.", color = TextMuted)
+                Text("On the PC, open Health → Pair a phone, then scan its QR code.", color = TextMuted)
+                Button(
+                    enabled = !pairing,
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 44.dp),
+                    onClick = {
+                        scanner.startScan()
+                            .addOnSuccessListener { barcode ->
+                                val scanned = barcode.rawValue.orEmpty()
+                                try {
+                                    PairingPayloadParser.parse(scanned, pcUrl)
+                                    pasted = scanned
+                                    message = "QR code ready"
+                                } catch (error: IllegalArgumentException) {
+                                    message = error.message ?: "Invalid pairing QR code"
+                                } catch (error: IllegalStateException) {
+                                    message = error.message ?: "Invalid pairing QR code"
+                                }
+                            }
+                            .addOnFailureListener { error ->
+                                message = error.message ?: "Could not scan QR code"
+                            }
+                    },
+                ) { Text("Scan QR code") }
+                Text("Or paste the pairing JSON or code:", color = TextMuted)
                 OutlinedTextField(
                     value = pasted,
                     onValueChange = { pasted = it },
@@ -146,7 +184,7 @@ private fun PairScreen(onPair: (PairingPayload, String, (String) -> Unit) -> Uni
                     singleLine = true,
                 )
                 Text(
-                    "Camera scanning TODO: CameraX and ML Kit are not in the cached dependency catalog.",
+                    "Google code scanner does not require camera permission.",
                     color = TextMuted,
                     style = MaterialTheme.typography.bodySmall,
                 )
