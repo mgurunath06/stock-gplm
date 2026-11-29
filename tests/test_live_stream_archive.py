@@ -17,7 +17,8 @@ def bars(day="2026-11-26", symbol="TEST"):
 def test_complete_live_session_publishes_valid_derived_triplet(tmp_path):
     archive = LiveStreamArchive(tmp_path / "derived", tmp_path / "audit.jsonl")
     for bar in bars():
-        archive.accept(bar)
+        archive.accept(bar, schedule_close=False)
+    archive.close_session("2026-11-26")  # S21: publish only once the reconciled session has settled
     payload = tmp_path / "derived/TEST-EQ/2026-11-26.json.gz"
     assert payload.is_file()
     assert payload.with_name("2026-11-26.meta.json").is_file()
@@ -33,7 +34,8 @@ def test_incomplete_live_session_stays_journal_only(tmp_path):
     archive = LiveStreamArchive(tmp_path / "derived", tmp_path / "audit.jsonl")
     rows = list(bars())
     for bar in rows[:-2] + rows[-1:]:
-        archive.accept(bar)
+        archive.accept(bar, schedule_close=False)
+    archive.close_session("2026-11-26")
     assert not (tmp_path / "derived/TEST-EQ/2026-11-26.json.gz").exists()
     event = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[-1])
     assert event["event"] == "LIVE_STREAM_SESSION_INCOMPLETE"

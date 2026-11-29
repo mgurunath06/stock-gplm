@@ -155,7 +155,15 @@ def test_complete_derived_coverage_suppresses_separate_pull(staged, monkeypatch,
     derived = tmp_path / "derived"
     covered = derived / "TEST-EQ/2026-01-19.json.gz"
     covered.parent.mkdir(parents=True)
-    covered.write_bytes(b"verified derived coverage")
+    body = b"verified derived coverage"
+    covered.write_bytes(body)
+    # S21: coverage must be a verified complete live-stream session, not just any file with the right name
+    import hashlib as _hashlib
+    import json as _json
+    complete = {"status": "COMPLETE", "quality_status": "DERIVED_LIVE_STREAM_COMPLETE", "records": 375,
+                "bytes": len(body), "sha256": _hashlib.sha256(body).hexdigest()}
+    (covered.parent / "2026-01-19.json.gz.done").write_text(_json.dumps(complete), encoding="utf-8")
+    (covered.parent / "2026-01-19.meta.json").write_text(_json.dumps(complete), encoding="utf-8")
     calls = []
 
     def rpc(op, **kw):

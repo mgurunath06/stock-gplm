@@ -43,11 +43,12 @@
 | S17 | 2026-11-29 | c1c0ef9 | systemd units (collector, reconciler, market target, calendar gate, 08:30 IST timer); gate handles holidays, trading days, Muhurat hours, missing calendar, Dec reminder; NSE 2026 calendar updated; 7 tests pass; install steps in docs/rebuild/deploy/phase1-oracle-S15-S17.md | Pass after 1 Claude fix (Codex removed the 15 Jan 2026 holiday; NSE did declare it, circular CD72233, so it is restored) |
 | S18 | 2026-11-29 | 93e97b4 | readiness.py: SERVICE_UP, AUTHENTICATED, SUBSCRIBED by 08:45 and FIRST_DATA_RECEIVED by 09:16 on trading days (S17 calendar), auth failure red at once with needs_owner and not cleared by a restart; readiness.json + events; alert hook for S19; 7 tests pass | Pass after 1 Claude addition (collector exits 78 on a rejected/missing session and the unit has RestartPreventExitStatus=78, so systemd never restart-loops an auth failure) |
 | S19 | 2026-11-29 | 65d87f7 | ntfy relay: deploy/oracle/ntfy (deny-all server, pc write / phone read tokens, Caddy HTTPS on 130-210-5-183.sslip.io, install.sh, README); notify_ntfy.py non-blocking Bearer publisher with Shadow guard and retries; live_lab pushes Active, non-catch-up notes; 8 tests pass | Pass after 2 Claude fixes (wired into Lab.add_note with catch-up notes not pushed; README firewall steps corrected for this Oracle image, which uses iptables, not UFW) |
-| S20 | 2026-11-29 | this commit | PC HeartbeatPublisher (authenticated, every 60 s, gplm-heartbeat); Oracle watchdog.py + unit: one PC-silent alert after 3 missed beats in market hours on trading days, one back alert, forwards readiness alerts once; install.sh adds heartbeat/watchdog ACLs; 5 tests pass | Pass (no fixes; Claude wired the heartbeat into live_lab main) |
+| S20 | 2026-11-29 | c23b070 | PC HeartbeatPublisher (authenticated, every 60 s, gplm-heartbeat); Oracle watchdog.py + unit: one PC-silent alert after 3 missed beats in market hours on trading days, one back alert, forwards readiness alerts once; install.sh adds heartbeat/watchdog ACLs; 5 tests pass | Pass (no fixes; Claude wired the heartbeat into live_lab main) |
+| S21 | 2026-11-29 | this commit | Session minute files published from reconciled bars only (corrections applied, per-minute provenance sidecar) once the session settles; CloudSync skips sessions covered by a verified complete stream file and logs it; golden-small test with 2 patched minutes; 2 tests pass | Pass after 1 Claude fix (switch-over: old-collector bars without provenance are accepted as legacy and pre-S21 complete stream files still count as covered, so nothing is re-downloaded; 4 older tests updated for settle-then-publish and verified coverage) |
 
 ## Next session
 
-S21
+S22
 
 ## Open issues
 

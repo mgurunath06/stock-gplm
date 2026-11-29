@@ -12,9 +12,11 @@ Either node keeps working when the other is unreachable; the link catches up on 
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -31,6 +33,7 @@ HOST = "sne-cloud"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ClearAllForwardings=yes",
        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", HOST]
 REMOTE_DATA = "StockGPLMDownloads/data"
+LOG = logging.getLogger(__name__)
 
 
 def now() -> str:
@@ -144,14 +147,56 @@ class CloudSync:
         if parts[1] == "nse-index":
             return self._dest(rel).exists()
         if parts[0] == "minute":
-            return any((r / parts[3] / parts[4]).exists()
-                       for r in [*self.minute_roots, *self.minute_coverage_roots])
+            return any((r / parts[3] / parts[4]).exists() for r in self.minute_roots) or \
+                self._derived_have(rel)
         return (self.daily_root / parts[3] / parts[4]).exists()
 
     def _derived_have(self, rel: str) -> bool:
         parts = rel.split("/")
-        return parts[0] == "minute" and any((r / parts[3] / parts[4]).exists()
-                                             for r in self.minute_coverage_roots)
+        if len(parts) != 5 or parts[0] != "minute":
+            return False
+        for root in self.minute_coverage_roots:
+            payload = root / parts[3] / parts[4]
+            meta_path = payload.with_name(payload.name.replace(".json.gz", ".meta.json"))
+            marker_path = Path(f"{payload}.done")
+            provenance_path = payload.with_name(payload.name.replace(".json.gz", ".provenance.json.gz"))
+            try:
+                marker = json.loads(marker_path.read_text(encoding="utf-8"))
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                body = payload.read_bytes()
+            except (OSError, ValueError):
+                continue
+            # Sessions published before S21 (complete 375-minute stream files, no provenance sidecar) stay covered,
+            # so the switch-over does not re-download every session the old live journal already delivered.
+            legacy = "DERIVED_LIVE_STREAM_COMPLETE"
+            if marker.get("status") == "COMPLETE" and marker.get("quality_status") == legacy and \
+                    meta.get("quality_status") == legacy and marker.get("records") == 375 and \
+                    marker.get("bytes") == len(body) and marker.get("sha256") == hashlib.sha256(body).hexdigest():
+                return True
+            try:
+                provenance = json.loads(gzip.decompress(provenance_path.read_bytes()))
+            except (OSError, ValueError):
+                continue
+            quality = "DERIVED_RECONCILED_STREAM_COMPLETE"
+            if marker.get("status") == "COMPLETE" and marker.get("quality_status") == quality and \
+                    meta.get("quality_status") == quality and marker.get("records") == 375 and \
+                    meta.get("records") == 375 and marker.get("bytes") == len(body) and \
+                    marker.get("sha256") == hashlib.sha256(body).hexdigest() and \
+                    isinstance(provenance, list) and len(provenance) == 375:
+                return True
+        return False
+
+    def plan(self, remote: Sequence[str], fails: dict[str, dict[str, Any]] | None = None) -> list[str]:
+        """Plan pulls, explicitly accounting for complete live-stream coverage."""
+
+        failures = fails or {}
+        covered = [rel for rel in remote if self._derived_have(rel)]
+        self.state["covered_by_live_stream"] = len(covered)
+        self.state["covered_by_live_stream_files"] = covered[-20:]
+        if covered:
+            LOG.info("covered by live stream: %d minute session(s)", len(covered))
+        return [rel for rel in remote if not self._have(rel)
+                and failures.get(rel, {}).get("status") != "GAVE_UP"]
 
     def discover(self) -> list[str]:
         paths = "\n".join(f"{k}/shoonya/NSE/{s}" for s in self.symbols for k in ("minute", "daily"))
@@ -261,6 +306,14 @@ class CloudSync:
             p = r / sym
             if p.is_dir():
                 have |= {f[:10] for f in os.listdir(p) if f.endswith(".json.gz.done")}
+        for r in self.minute_coverage_roots:
+            p = r / sym
+            if p.is_dir():
+                for marker in p.glob("*.json.gz.done"):
+                    session = marker.name[:10]
+                    rel = f"minute/shoonya/NSE/{sym}/{session}.json.gz"
+                    if self._derived_have(rel):
+                        have.add(session)
         return have
 
     def local_daily_last(self, sym: str) -> str | None:
@@ -273,7 +326,7 @@ class CloudSync:
         remote = self.discover()
         remote_set = set(remote)
         fails: dict[str, dict[str, Any]] = self.state.setdefault("pull_failures", {})
-        missing = [r for r in remote if not self._have(r) and fails.get(r, {}).get("status") != "GAVE_UP"]
+        missing = self.plan(remote, fails)
         self.state["pending"] = len(missing)
         pulled: list[str] = []
         for i in range(0, len(missing), 60):
@@ -309,7 +362,9 @@ class CloudSync:
                 status = "WAITING_CLOUD"
             else:
                 status = "OK"
-            report[s] = {"status": status, "missing": len(miss), "on_cloud": len(on_cloud), "waiting_cloud": waiting[:10],
+            covered = [d for d in exp if self._derived_have(f"minute/shoonya/NSE/{s}/{d}.json.gz")]
+            report[s] = {"status": status, "missing": len(miss), "on_cloud": len(on_cloud),
+                         "covered_by_live_stream": len(covered), "waiting_cloud": waiting[:10],
                          "daily_last": dl, "daily_behind": bool(yday and (not dl or dl < yday) and not have >= {yday}),
                          "cloud_health": ch, "pull_problems": bad[:5]}
         self.state["symbols"] = report
