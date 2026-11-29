@@ -171,8 +171,12 @@ class Engine:
             if strategy.get("state", "Active") == "Active":
                 self.log.append_note(key, {
                     "kind": "SETUP", "key": key, "symbol": symbol, "timeframe": timeframe,
-                    "strategy": definition.id, "strategy_states": ["Active"],
+                    "strategy": definition.id, "version": version, "strategy_states": ["Active"],
                     "catch_up": payload["catch_up"],
+                    # what the phone shows (notify_ntfy reads title and message)
+                    "title": f"{symbol} {'BUY' if strategy['dir'] == 'long' else 'SELL'} {timeframe} · "
+                             f"{definition.doc.get('name') or definition.id}",
+                    "message": _note_message(payload, bar_time),
                 })
 
     def _read_cursor(self) -> int:
@@ -186,6 +190,18 @@ class Engine:
         tmp = self.cursor_path.with_name(f".{self.cursor_path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps({"seq": self.cursor}, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(tmp, self.cursor_path)
+
+
+def _note_message(payload: Mapping[str, Any], bar_time: str) -> str:
+    def price(name: str) -> str:
+        value = payload.get(name)
+        return f"{float(value):.2f}" if isinstance(value, (int, float)) else "-"
+
+    entry = payload.get("entry") if payload.get("entry") is not None else payload.get("reference_entry")
+    basis = "next open (reference: signal close)" if payload.get("entry") is None else "entry"
+    entry_text = f"{float(entry):.2f}" if isinstance(entry, (int, float)) else "-"
+    return (f"Signal candle {bar_time[11:16] or bar_time} · {basis} {entry_text} · stop {price('stop')} · "
+            f"target {price('target')}")
 
 
 def _wire_bar(row: Mapping[str, Any]) -> dict[str, Any]:

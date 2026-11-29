@@ -1,0 +1,193 @@
+"""API-process notifier and paper-tracker loop."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime, time, timedelta
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from ..drift import alerts_muted
+from ..eventlog import Event, EventLog
+from ..notify_ntfy import NtfyNotifier
+from ..paper import run_paper_tracker
+
+
+class ApiWorker:
+    """Run bounded notifier and paper work; callers control the one-minute cadence."""
+
+    def __init__(self, event_log: EventLog, cursor_path: str | Path, notifier: NtfyNotifier) -> None:
+        self.event_log = event_log
+        self.cursor_path = Path(cursor_path)
+        self.notifier = notifier
+        self.cursor = self._read_cursor()
+
+    def process_once(self) -> dict[str, int]:
+        published = 0
+        events = self.event_log.tail(self.cursor)
+        for event in events:
+            if event.kind == "note":
+                note = event.payload.get("payload")
+                if isinstance(note, Mapping) and self._publishable(note, event.payload):
+                    if self.notifier.publish(note):
+                        published += 1
+            self.cursor = event.seq
+        if events:
+            self._write_cursor()
+        return {"published": published, "paper_outcomes": run_open_paper_trackers(self.event_log)}
+
+    def _publishable(self, note: Mapping[str, Any], envelope: Mapping[str, Any]) -> bool:
+        raw_states = note.get("strategy_states", note.get("strategy_state", ()))
+        if isinstance(raw_states, str):
+            states = {raw_states}
+        elif isinstance(raw_states, Mapping):
+            states = {str(value) for value in raw_states.values()}
+        else:
+            try:
+                states = {str(value.get("state") if isinstance(value, Mapping) else value) for value in raw_states}
+            except TypeError:
+                states = set()
+        if "Active" not in states or bool(note.get("catch_up", False)):
+            return False
+        strategy = str(note.get("strategy", note.get("strategy_id", "")))
+        version = str(note.get("version", note.get("strategy_version", "")))
+        key = str(note.get("key", envelope.get("key", "")))
+        if (not strategy or not version) and key:
+            parts = key.split("|")
+            if len(parts) >= 2:
+                strategy = strategy or parts[0]
+                version = version or parts[1]
+        return not (strategy and version and alerts_muted(self.event_log, strategy, version))
+
+    def _read_cursor(self) -> int:
+        try:
+            return max(0, int(json.loads(self.cursor_path.read_text(encoding="utf-8"))["seq"]))
+        except (FileNotFoundError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return 0
+
+    def _write_cursor(self) -> None:
+        self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.cursor_path.with_name(f".{self.cursor_path.name}.{os.getpid()}.tmp")
+        temporary.write_text(json.dumps({"seq": self.cursor}, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(temporary, self.cursor_path)
+
+
+def run_open_paper_trackers(event_log: EventLog) -> int:
+    """Run S26 once per open alert with its own timeframe's completed EMA20."""
+
+    all_events = event_log.tail(0)
+    closed = {
+        str(event.payload.get("key", ""))
+        for event in all_events
+        if event.kind == "outcome"
+    }
+    alerts = [
+        event for event in all_events
+        if event.kind == "alert" and str(event.payload.get("key", "")) not in closed
+    ]
+    written = 0
+    for alert_event in alerts:
+        alert = alert_event.payload.get("payload")
+        if not isinstance(alert, Mapping):
+            continue
+        view = _PaperView(event_log, all_events, alert_event, str(alert.get("timeframe", "1m")))
+        written += run_paper_tracker(view)  # type: ignore[arg-type]
+    return written
+
+
+class _PaperView:
+    """One-alert EventLog view, needed because S26 groups bars only by symbol."""
+
+    def __init__(self, target: EventLog, events: list[Event], alert: Event, timeframe: str) -> None:
+        self.target = target
+        self.events = _enrich_events(events, alert, timeframe)
+
+    def tail(self, since: int = 0, *, limit: int | None = None) -> list[Event]:
+        rows = [event for event in self.events if event.seq > since]
+        return rows if limit is None else rows[:limit]
+
+    def append_outcome(self, key: str, payload: Mapping[str, Any], *, signal_id: int | None = None) -> int | None:
+        return self.target.append_outcome(key, payload, signal_id=signal_id)
+
+
+def _enrich_events(events: list[Event], alert: Event, timeframe: str) -> list[Event]:
+    alert_payload = alert.payload.get("payload")
+    symbol = str(alert_payload.get("symbol", "")) if isinstance(alert_payload, Mapping) else ""
+    bars: list[tuple[Event, Mapping[str, Any]]] = []
+    for event in events:
+        if event.kind not in {"bar", "bar_correction"}:
+            continue
+        field = "bar" if event.kind == "bar" else "after"
+        payload = event.payload.get(field)
+        if isinstance(payload, Mapping) and str(payload.get("symbol", payload.get("s", ""))) == symbol:
+            bars.append((event, payload))
+    ema = _completed_ema20([payload for _event, payload in bars], timeframe)
+    result = [alert]
+    for event, payload in bars:
+        field = "bar" if event.kind == "bar" else "after"
+        minute = str(payload.get("minute_start", payload.get("t", "")))
+        updated = dict(payload)
+        updated["ema20"] = ema.get(minute)
+        envelope = dict(event.payload)
+        envelope[field] = updated
+        result.append(Event(event.seq, event.kind, event.created_at, envelope))
+    return result
+
+
+def _completed_ema20(rows: list[Mapping[str, Any]], timeframe: str) -> dict[str, float | None]:
+    parsed = sorted(
+        ((_timestamp(row.get("minute_start", row.get("t"))), row) for row in rows),
+        key=lambda pair: pair[0],
+    )
+    groups: dict[tuple[Any, int], list[tuple[datetime, Mapping[str, Any]]]] = {}
+    size = _timeframe_minutes(timeframe)
+    if size is None:
+        for stamp, row in parsed:
+            groups.setdefault((stamp.date(), 0), []).append((stamp, row))
+    else:
+        for stamp, row in parsed:
+            anchor = stamp.replace(hour=9, minute=15, second=0, microsecond=0)
+            index = int((stamp - anchor).total_seconds() // 60) // size
+            groups.setdefault((stamp.date(), index), []).append((stamp, row))
+    answer: dict[str, float | None] = {}
+    current: float | None = None
+    alpha = 2.0 / 21.0
+    for _key, group in sorted(groups.items()):
+        group.sort(key=lambda pair: pair[0])
+        complete = _complete_group(group, size)
+        for stamp, row in group:
+            minute = str(row.get("minute_start", row.get("t", stamp.isoformat())))
+            answer[minute] = current
+        if complete:
+            close = float(group[-1][1].get("close", group[-1][1].get("c")))
+            current = close if current is None else alpha * close + (1.0 - alpha) * current
+            minute = str(group[-1][1].get("minute_start", group[-1][1].get("t", "")))
+            answer[minute] = current
+    return answer
+
+
+def _complete_group(group: list[tuple[datetime, Mapping[str, Any]]], size: int | None) -> bool:
+    if size is None:
+        return bool(group) and group[-1][0].time() >= time(15, 29)
+    if len(group) != size:
+        return False
+    return all(group[index][0] - group[index - 1][0] == timedelta(minutes=1) for index in range(1, len(group)))
+
+
+def _timeframe_minutes(timeframe: str) -> int | None:
+    value = timeframe.casefold()
+    if value.endswith("m"):
+        return int(value[:-1])
+    if value.endswith("h"):
+        return int(value[:-1]) * 60
+    if value.endswith("d"):
+        return None
+    raise ValueError(f"unsupported paper timeframe: {timeframe!r}")
+
+
+def _timestamp(value: Any) -> datetime:
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+__all__ = ["ApiWorker", "run_open_paper_trackers"]

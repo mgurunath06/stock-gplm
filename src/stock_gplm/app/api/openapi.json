@@ -1,0 +1,52 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Stock GPLM read API", "version": "1.0.0"},
+  "servers": [{"url": "http://127.0.0.1:8766"}],
+  "components": {
+    "securitySchemes": {
+      "deviceToken": {"type": "http", "scheme": "bearer", "bearerFormat": "GPLM device token"}
+    },
+    "schemas": {
+      "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
+      "Event": {"type": "object", "required": ["seq", "kind", "created_at", "payload"], "properties": {
+        "seq": {"type": "integer"}, "kind": {"type": "string"}, "created_at": {"type": "string"}, "payload": {"type": "object"}
+      }},
+      "Health": {"type": "object", "required": ["status", "last_event_seq"], "properties": {"status": {"const": "ok"}, "last_event_seq": {"type": "integer"}}},
+      "Signals": {"type": "object", "required": ["date", "signals"], "properties": {"date": {"type": "string", "format": "date"}, "signals": {"type": "array", "items": {"type": "object"}}}},
+      "Stock": {"type": "object", "required": ["symbol", "latest_candles", "signals", "fires", "paper_trades"], "properties": {
+        "symbol": {"type": "string"}, "latest_candles": {"type": "array", "items": {"type": "object"}},
+        "signals": {"type": "array", "items": {"type": "object"}}, "fires": {"type": "array", "items": {"type": "object"}},
+        "paper_trades": {"type": "array", "items": {"type": "object"}}
+      }},
+      "Strategies": {"type": "object", "required": ["strategies"], "properties": {"strategies": {"type": "array", "items": {"type": "object", "required": ["id", "state", "version", "last_transition", "drift_alerts_muted", "paper"]}}}},
+      "Processes": {"type": "object", "required": ["processes", "oracle_readiness"], "properties": {"processes": {"type": "array", "items": {"type": "object"}}, "oracle_readiness": {"type": ["object", "null"]}}},
+      "Why": {"type": "object", "required": ["ok", "trace", "first_failing_condition"], "properties": {"ok": {"const": true}, "trace": {"type": "object"}, "first_failing_condition": {}}}
+    }
+  },
+  "security": [{"deviceToken": []}],
+  "paths": {
+    "/docs": {"get": {"summary": "Static API documentation", "security": [], "responses": {"200": {"description": "HTML documentation"}}}},
+    "/openapi.json": {"get": {"summary": "This OpenAPI contract", "security": [], "responses": {"200": {"description": "OpenAPI JSON"}}}},
+    "/api/v1/health": {"get": {"summary": "API and event-ledger health", "responses": {"200": {"description": "Healthy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/signals": {"get": {"summary": "Today's signals", "parameters": [
+      {"name": "tf", "in": "query", "schema": {"type": "string"}},
+      {"name": "side", "in": "query", "schema": {"type": "string"}},
+      {"name": "strategy", "in": "query", "schema": {"type": "string"}},
+      {"name": "state", "in": "query", "schema": {"type": "string"}}
+    ], "responses": {"200": {"description": "Filtered signals", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Signals"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/stocks/{symbol}": {"get": {"summary": "Stock candles, signals, fires, and paper trades", "parameters": [
+      {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}}
+    ], "responses": {"200": {"description": "Stock detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Stock"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/strategies": {"get": {"summary": "Strategy lifecycle, drift, and paper summary", "responses": {"200": {"description": "Strategy list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Strategies"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/processes": {"get": {"summary": "Supervisor processes and Oracle readiness", "responses": {"200": {"description": "Process list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Processes"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/why": {"get": {"summary": "Stored trace for a fired signal", "parameters": [
+      {"name": "symbol", "in": "query", "required": true, "schema": {"type": "string"}},
+      {"name": "tf", "in": "query", "required": true, "schema": {"type": "string"}},
+      {"name": "strategy", "in": "query", "required": true, "schema": {"type": "string"}},
+      {"name": "bar", "in": "query", "schema": {"type": "string"}}
+    ], "responses": {"200": {"description": "Decision trace", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Why"}}}}, "400": {"description": "Missing query"}, "404": {"description": "Trace not found"}}}},
+    "/api/v1/events": {"get": {"summary": "Server-Sent Events after a ledger sequence", "parameters": [
+      {"name": "since", "in": "query", "schema": {"type": "integer", "minimum": 0, "default": 0}}
+    ], "responses": {"200": {"description": "SSE stream", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "400": {"description": "Invalid sequence"}}}}
+  }
+}

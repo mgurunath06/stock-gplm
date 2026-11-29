@@ -50,11 +50,12 @@
 | S24 | 2026-11-29 | 2c671c0 | gplm supervise/start/stop/status/restart for the four processes over a 127.0.0.1 token-protected control endpoint; windows/install-service.ps1 registers an always-on scheduled task (startup + logon, restart every minute, no time limit); the old research 'gplm status' is now 'gplm app-status'; 11 tests pass | Pass (no fixes; 3 older research tests that fail are pre-existing) |
 | S25 | 2026-11-29 | 74103c9 | receiver process (reconciled bars into the event log with provenance), engine package (tails the event log with a persisted cursor, 60-session warm-up, shared evaluator and traces, idempotent signals/alerts/notes, no notifications) and research_process (learn cycle once a day outside market hours); 3 tests pass | Pass after 2 Claude fixes (engine warm-up read a ts column that ingest does not have, so it would crash on start; supervisor now launches research_process and the new modules; daily timeframes logged as open issue) |
 | S26 | 2026-11-29 | 89b78db | paper.py: next-1-minute-open fills with slippage from costs.py (0.05% fallback), gap-aware stop/target, trail, EMA20-close and square-off exits, costs in net return, R and MFE/MAE, Active/Shadow marked, idempotent outcomes; 5 tests pass | Pass with 1 open issue (EMA20-close must use the strategy timeframe's EMA20 at its candle close, not a 1-minute EMA; runner not yet wired into a process) |
-| S27 | 2026-11-29 | this commit | drift.py per SPECS: avg net R, no decision before 20 closed trades, last 30, fixed-seed bootstrap 5th percentile; mutes phone alerts only (lifecycle untouched) via alerts_muted(); recovery proposed after 20 in-band trades, cleared only by owner approval; 4 tests pass | Pass after 1 Claude fix (tests wrote databases to a fixed repo path that a second run could not reuse) |
+| S27 | 2026-11-29 | 54e473e | drift.py per SPECS: avg net R, no decision before 20 closed trades, last 30, fixed-seed bootstrap 5th percentile; mutes phone alerts only (lifecycle untouched) via alerts_muted(); recovery proposed after 20 in-band trades, cleared only by owner approval; 4 tests pass | Pass after 1 Claude fix (tests wrote databases to a fixed repo path that a second run could not reuse) |
+| S28 | 2026-11-29 | this commit | api package on the stdlib: token-protected read endpoints (signals, stocks, strategies, processes, why, health) + SSE events, openapi.json and offline /docs, 127.0.0.1 default; pbkdf2-hashed revocable device tokens; worker pushes Active, unmuted, non-catch-up notes via ntfy with a cursor and runs the paper tracker with the strategy timeframe's EMA20; 13 tests pass | Pass after 1 Claude addition (engine notes now carry a title and entry/stop/target message, so phone pushes are readable) |
 
 ## Next session
 
-S28
+S29
 
 ## Open issues
 
@@ -62,8 +63,6 @@ S28
 - Pre-existing, not from the rebuild: tests/test_m57_remediation.py::test_false_gp_advantage_is_gone_and_planted_edge_found fails on 766aae9 as well (GP search no longer selects the planted falling(close, 3) edge).
 - S12 parity still compares longs only; extend it to shorts after the S14 live-short implementation is reviewed.
 - The S25 engine process evaluates intraday timeframes (1m-60m) only; daily, weekly and monthly strategies still run only in the old live lab (compute_daily_signals). Move them into the engine before the S49 burn-in retires the old lab.
-- paper.run_paper_tracker is not yet called by any process, and its EMA20-close exit expects an "ema20" value per 1-minute row: the caller must supply the strategy timeframe's EMA20 known at that timeframe's last completed candle (e.g. the 15m EMA20 for a 15m strategy), never a 1-minute EMA. Wire it into the engine or api process (S28) with that rule.
-- drift.alerts_muted(strategy_id, version) is not yet called: the notifier (api process, S28-S29, and the old live lab add_note) must check it just before pushing a phone note.
 
 ## Owner command results
 
