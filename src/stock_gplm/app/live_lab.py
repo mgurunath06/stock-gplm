@@ -1756,7 +1756,15 @@ class Lab:
                 # the lock is taken per bar so the page stays responsive during a long catch-up
                 for i, b in enumerate(sorted(bars, key=lambda x: (x["t"], x["s"]))):
                     with self.lock:
-                        self.min1[b["s"]].append(b)
+                        # S16: the reconciler may append a correction for a minute already received; replace
+                        # that minute in place instead of holding two bars for it (newest line wins).
+                        series = self.min1[b["s"]]
+                        same = next((k for k in range(len(series) - 1, max(-1, len(series) - 400), -1)
+                                     if series[k].get("t") == b["t"]), None)
+                        if same is not None:
+                            series[same] = b
+                            continue
+                        series.append(b)
                         if b["t"] <= self.resume_t.get(b["s"], ""):
                             continue  # warm restart: already processed before the restart (state reloaded)
                         self.advance(b)

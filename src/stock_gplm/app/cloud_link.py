@@ -41,10 +41,28 @@ class Stream:
     """Push channel: remote ``tail -F`` over one SSH connection, resumable by byte offset."""
 
     def __init__(self, remote_file: str, on_line: Callable[[str], None]):
+        if Path(remote_file).name != "bars.jsonl":
+            raise ValueError("live Stream reads reconciled bars.jsonl only")
         self.remote_file, self.on_line = remote_file, on_line
         self.offset = 0
+        # The last appended line wins for a symbol/minute.  Legacy collector
+        # rows have no source field and remain valid during the switchover.
+        self.latest: dict[tuple[str, str], dict[str, Any]] = {}
         self.state = {"state": "CONNECTING", "since": now(), "reconnects": 0, "lines": 0, "last_line": None}
         self._stop = False
+
+    def _accept(self, line: str) -> bool:
+        try:
+            row = json.loads(line)
+            key = (str(row["s"]), str(row["t"]))
+        except (json.JSONDecodeError, KeyError, TypeError):
+            self.state["error"] = "invalid reconciled bar ignored"
+            return False
+        if "source" in row and row["source"] not in ("stream", "rest"):
+            self.state["error"] = "unrecognised reconciled bar source ignored"
+            return False
+        self.latest[key] = row
+        return True
 
     def run(self) -> None:
         while not self._stop:
@@ -62,7 +80,10 @@ class Stream:
                         line, buf = buf.split(b"\n", 1)
                         self.offset += len(line) + 1  # committed only for whole lines
                         if line.strip():
-                            self.on_line(line.decode())
+                            decoded = line.decode("utf-8")
+                            if not self._accept(decoded):
+                                continue
+                            self.on_line(decoded)
                             self.state["lines"] += 1
                             self.state["last_line"] = now()
                 p.wait(timeout=5)
@@ -71,6 +92,30 @@ class Stream:
             self.state.update(state="RECONNECTING", since=now())
             self.state["reconnects"] += 1
             time.sleep(5)
+
+
+def read_reconciled_bars(path: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read a local reconciled file, applying append-only corrections newest-first."""
+
+    path = Path(path)
+    if path.name != "bars.jsonl":
+        raise ValueError("PC reader never reads raw-bars.jsonl")
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    if not path.exists():
+        return latest
+    with path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                key = (str(row["s"]), str(row["t"]))
+            except (json.JSONDecodeError, KeyError, TypeError) as exc:
+                raise ValueError(f"invalid reconciled bar at {path}:{line_number}") from exc
+            if "source" in row and row["source"] not in ("stream", "rest"):
+                raise ValueError(f"invalid reconciled source at {path}:{line_number}")
+            latest[key] = row
+    return latest
 
 
 class CloudSync:
