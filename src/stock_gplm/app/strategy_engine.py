@@ -45,6 +45,23 @@ from .strategy_library import StrategyDef
 ENGINE_CONTRACT = "stock-gplm.strategy-engine.v5"
 
 
+def _clock_minute(value: Any, field: str) -> int:
+    """Parse an HH:MM strategy setting into an IST minute of day."""
+    if not isinstance(value, str):
+        raise ValueError(f"exit.{field} must be HH:MM")
+    try:
+        hour, minute = (int(part) for part in value.split(":"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"exit.{field} must be HH:MM") from exc
+    if not 0 <= hour <= 23 or not 0 <= minute <= 59:
+        raise ValueError(f"exit.{field} must be HH:MM")
+    return hour * 60 + minute
+
+
+def _clock_text(minute: int) -> str:
+    return f"{minute // 60:02d}:{minute % 60:02d}"
+
+
 @dataclass(frozen=True)
 class Exit:
     max_hold: int
@@ -107,10 +124,14 @@ class Exit:
     regime_far: float = 0.0
     regime_far_atr: bool = False
     regime_far_ema: int = 13
+    # Cash-market intraday controls. These defaults preserve the existing engine
+    # contract; owner short strategies may override both in their exit block.
+    entry_cutoff: int = 14 * 60 + 45
+    square_off: int = 15 * 60 + 15
 
     @property
     def structural(self) -> bool:
-        """Held to stop / target / structure exit only - no bar limit (intraday: until the 15:15 square-off)."""
+        """Held to stop / target / structure exit only — no bar limit before intraday square-off."""
         return self.swing_buffer is not None or self.pullback_fast is not None or self.regime_anchor is not None
 
     @staticmethod
@@ -133,7 +154,9 @@ class Exit:
                     float(rg.get("margin", 0.0)), str(rg.get("on_target", "exit")), int(rg.get("swing_trail", 0)),
                     float(rg["breakeven_r"]) if rg.get("breakeven_r") is not None else None,
                     bool(rg.get("stop_close", False)), str(rg.get("after_target", "")),
-                    float(rg.get("far", 0.0)), rg.get("far_unit", "pct") == "atr", int(rg.get("far_ema", 13)))
+                    float(rg.get("far", 0.0)), rg.get("far_unit", "pct") == "atr", int(rg.get("far_ema", 13)),
+                    _clock_minute(d.get("entry_cutoff", "14:45"), "entry_cutoff"),
+                    _clock_minute(d.get("square_off", "15:15"), "square_off"))
 
     def key(self) -> str:
         k = ExitPolicy(self.max_hold, self.stop_atr, self.target_atr, self.trail_atr).key()
@@ -159,6 +182,8 @@ class Exit:
                   f"{self.regime_breach}:{self.regime_margin:g}:{self.regime_on_target}:{self.swing_trail}:"
                   f"{self.breakeven_r}:{int(self.stop_close)}:{self.regime_after}:{self.regime_far:g}"
                   f"{'atr' if self.regime_far_atr else ''}:{self.regime_far_ema}")
+        if self.entry_cutoff != 14 * 60 + 45 or self.square_off != 15 * 60 + 15:
+            k += f"|session:{self.entry_cutoff}:{self.square_off}"
         return k
 
     def text(self, when: str | None, short: bool) -> str:
@@ -183,6 +208,9 @@ class Exit:
             parts.append(f"target {self.target_pct:.1%} {other} entry")
         if self.overnight:
             parts.append("held overnight (no 15:15 square-off)")
+        elif short:
+            parts.append(f"no entry after {_clock_text(self.entry_cutoff)} IST; square-off "
+                         f"{_clock_text(self.square_off)} IST")
         if self.swing_buffer is not None and self.swing_strength != 2:
             parts.append(f"swing = lowest of {self.swing_strength} candles each side (major swing)")
         if self.target_ema:
@@ -426,7 +454,7 @@ def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndar
     sess = m.intraday and not p.overnight  # session square-off applies
     time_bar = t + 1 + p.max_hold
     if sess:
-        sess_end = int(m.exit_last[t + 1])  # square-off bar (15:15 IST), owner rule 2026-11-20
+        sess_end = _session_square_off(m, t + 1, p.square_off)
         if sess_end < t + 1:
             return None
         if p.structural:  # owner rule: intraday holds to stop / target / 15:15, no bar limit
@@ -495,6 +523,23 @@ def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndar
     if hold_open:
         return last, float(m.close[last]), "OPEN_END"
     return time_bar, float(m.open[time_bar]), "TIME"
+
+
+def _bar_minute(m: LaneMarket, index: int) -> int:
+    return int((m.end_ns[index] // 60_000_000_000 + 330) % 1440)
+
+
+def _session_square_off(m: LaneMarket, entry_index: int, minute: int) -> int:
+    """Last bar in the entry session ending no later than the configured IST time."""
+    if minute == 15 * 60 + 15:
+        return int(m.exit_last[entry_index])
+    sid = m.session_id
+    start = entry_index
+    while start > 0 and sid[start - 1] == sid[entry_index]:
+        start -= 1
+    end = int(m.session_last[entry_index])
+    eligible = [i for i in range(start, end + 1) if _bar_minute(m, i) <= minute]
+    return eligible[-1] if eligible else start - 1
 
 
 def _regime_loop(m: LaneMarket, t: int, p: Exit, last: int, short: bool, entry: float, stop: float, hold_end: int,
@@ -601,8 +646,10 @@ def simulate(m: LaneMarket, mask: np.ndarray, seg: tuple[int, int], p: Exit, buy
         entry_index = t + 1
         if sig_t < nxt or t < nxt or entry_index > last:
             continue
-        if m.intraday and not p.overnight and (sid[t + 1] != sid[t] or not m.entry_ok[t]):
-            continue
+        if m.intraday and not p.overnight:
+            entry_allowed = (_bar_minute(m, t) <= p.entry_cutoff) if short else bool(m.entry_ok[t])
+            if sid[t + 1] != sid[t] or not entry_allowed:
+                continue
         fill = _path(m, t, p, last, short, xmask, epx)
         if fill is None:
             continue

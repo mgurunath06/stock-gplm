@@ -26,16 +26,18 @@
 | S03 | 2026-11-29 | dedad15 | CI workflow; golden-small fixture (RELIANCE, HDFCBANK; 23, 25, 26 Nov; 375 bars each); 1 test passes | Pass (no fixes) |
 | S04 | 2026-11-29 | 4733363, 3401e39 | Deterministic in-memory 80-session, 3-stock long fixture with planted-event manifest; 3 tests pass in ~2 s | Pass after 2 fixes (look-ahead leak in higher-timeframe EMA; faked warm-up mask removed; pandas-3 timestamps) |
 | S05 | 2026-11-29 | 30dd3b4 | One strategy state machine; Active-only live loading once from the real strategy home; parked excluded; 4 tests pass | Pass after 1 fix (live read a throwaway state folder, so nothing would load) |
-| S06 | 2026-11-29 | this commit | Owner EMA13xEMA20 and EMA13xEMA200 entries (near cross next open; far cross limit at previous EMA13); owner pullback last-swing stop; 5 tests pass; old vs new simulate identical on 16 fixture cases | Pass after 2 fixes (far-cross fill is the owner's limit at previous EMA13; stop is the owner pullback last-swing; EMA200 milestone entry added; research simulate semantics restored) |
+| S06 | 2026-11-29 | 37e5188 | Owner EMA13xEMA20 and EMA13xEMA200 entries (near cross next open; far cross limit at previous EMA13); owner pullback last-swing stop; 5 tests pass; old vs new simulate identical on 16 fixture cases | Pass after 2 fixes (far-cross fill is the owner's limit at previous EMA13; stop is the owner pullback last-swing; EMA200 milestone entry added; research simulate semantics restored) |
+| S07 | 2026-11-29 | this commit | Owner exits (EMA200-ahead target, EMA20-close exit, pullback stop) and short cut-off/square-off settings; owner/ema13x20.json with 4 Draft strategies; 6 tests pass; old vs new simulate identical | Pass (no fixes; defaults reproduce the old 14:45/15:15 behaviour exactly) |
 
 ## Next session
 
-S07 — Owner rules, part 2
+S08 — Fidelity answer key
 
 ## Open issues
 
 - Do not restart the live lab until S07 marks the EMA13x20 rules Active: after S05 live loads only Active strategies and none are Active yet.
 - Spec says live evaluates Shadow as well as Active; S05 loads Active only because the current notifier would push Shadow alerts. Shadow evaluation without push must arrive with the notifier work.
+- Library backtests of the owner far-cross entry still fill at the next open after the touch candle; the owner limit fill (strategy_engine.owner_pullback_fill) is not yet wired into library evaluation. Live alerts are unaffected (the alert fires on the touch candle). S08 fidelity must use the limit fill.
 
 ## Owner command results
 

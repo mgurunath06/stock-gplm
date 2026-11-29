@@ -1,0 +1,107 @@
+{
+  "defaults": {
+    "contract": "stock-gplm.strategy-def.v1",
+    "version": 1,
+    "origin": "USER_DEFINED",
+    "category": "owner",
+    "style": "EMA pullback",
+    "params": {},
+    "applicability": {
+      "symbols": "*",
+      "groups": ["NIFTY200"],
+      "timeframes": ["15m"],
+      "regimes": ["ALL"]
+    },
+    "requires": ["OHLCV"],
+    "enabled": true,
+    "notes": "Draft owner strategy — the Nifty 200 group is the default scope; no stock list is embedded."
+  },
+  "exit_profiles": {
+    "owner_long": {
+      "max_hold_bars": 2000,
+      "overnight": true,
+      "pullback_stop": {
+        "fast": 13,
+        "slow": 20,
+        "buffer": 0.0,
+        "lookback": 400,
+        "mode": "last_swing",
+        "strength": 3
+      },
+      "ema_regime": {
+        "anchor": 200,
+        "trail": 20,
+        "target": "live",
+        "margin": 0.001,
+        "breach_fill": "close",
+        "on_target": "trail",
+        "after_target": "prev_close_far_or_touch",
+        "far": 0.003,
+        "far_unit": "pct",
+        "far_ema": 13
+      }
+    },
+    "owner_short": {
+      "max_hold_bars": 2000,
+      "overnight": false,
+      "entry_cutoff": "14:45",
+      "square_off": "15:15",
+      "pullback_stop": {
+        "fast": 13,
+        "slow": 20,
+        "buffer": 0.0,
+        "lookback": 400,
+        "mode": "last_swing",
+        "strength": 3
+      },
+      "ema_regime": {
+        "anchor": 200,
+        "trail": 20,
+        "target": "live",
+        "margin": 0.001,
+        "breach_fill": "close",
+        "on_target": "trail",
+        "after_target": "prev_close_far_or_touch",
+        "far": 0.003,
+        "far_unit": "pct",
+        "far_ema": 13
+      }
+    }
+  },
+  "strategies": [
+    {
+      "id": "owner-ema13x20-long",
+      "name": "Owner EMA13xEMA20 long",
+      "direction": "long",
+      "description": "EMA13 crosses above EMA20; a far cross waits for the owner EMA13 pullback entry.",
+      "entry": "ema_pullback_entry(13, 20, 0.003, 400, 'long', 20)",
+      "exit": {"profile": "owner_long"}
+    },
+    {
+      "id": "owner-ema13x20-short",
+      "name": "Owner EMA13xEMA20 short",
+      "direction": "short",
+      "description": "EMA13 crosses below EMA20; a far cross waits for the owner EMA13 pullback entry.",
+      "entry": "ema_pullback_entry(13, 20, 0.003, 400, 'short', 20)",
+      "exit": {"profile": "owner_short"},
+      "assumptions": ["Cash shorts are intraday only; entry_cutoff and square_off must match Shoonya’s MIS square-off."]
+    },
+    {
+      "id": "owner-ema13x200-milestone-long",
+      "name": "Owner EMA13xEMA200 milestone long",
+      "direction": "long",
+      "description": "EMA13 crosses above EMA200; a far cross waits for the owner EMA13 pullback entry.",
+      "entry": "ema_pullback_entry(13, 200, 0.003, 400, 'long', 20)",
+      "exit": {"profile": "owner_long"}
+    },
+    {
+      "id": "owner-ema13x200-milestone-short",
+      "name": "Owner EMA13xEMA200 milestone short",
+      "direction": "short",
+      "description": "EMA13 crosses below EMA200; a far cross waits for the owner EMA13 pullback entry.",
+      "entry": "ema_pullback_entry(13, 200, 0.003, 400, 'short', 20)",
+      "exit": {"profile": "owner_short"},
+      "assumptions": ["Cash shorts are intraday only; entry_cutoff and square_off must match Shoonya’s MIS square-off."]
+    }
+  ]
+}
