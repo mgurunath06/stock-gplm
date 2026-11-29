@@ -25,11 +25,12 @@
 | S02 | 2026-11-29 | 61b5fe6 | SPECS frozen: 14 named specifications and every later card reference recorded | Pass after 1 fix (shorts, roll-out order, processes and transports added) |
 | S03 | 2026-11-29 | dedad15 | CI workflow; golden-small fixture (RELIANCE, HDFCBANK; 23, 25, 26 Nov; 375 bars each); 1 test passes | Pass (no fixes) |
 | S04 | 2026-11-29 | 4733363, 3401e39 | Deterministic in-memory 80-session, 3-stock long fixture with planted-event manifest; 3 tests pass in ~2 s | Pass after 2 fixes (look-ahead leak in higher-timeframe EMA; faked warm-up mask removed; pandas-3 timestamps) |
-| S05 | 2026-11-29 | this commit | One strategy state machine; Active-only live loading once from the real strategy home; parked excluded; 4 tests pass | Pass after 1 fix (live read a throwaway state folder, so nothing would load) |
+| S05 | 2026-11-29 | 30dd3b4 | One strategy state machine; Active-only live loading once from the real strategy home; parked excluded; 4 tests pass | Pass after 1 fix (live read a throwaway state folder, so nothing would load) |
+| S06 | 2026-11-29 | this commit | Owner EMA13xEMA20 and EMA13xEMA200 entries (near cross next open; far cross limit at previous EMA13); owner pullback last-swing stop; 5 tests pass; old vs new simulate identical on 16 fixture cases | Pass after 2 fixes (far-cross fill is the owner's limit at previous EMA13; stop is the owner pullback last-swing; EMA200 milestone entry added; research simulate semantics restored) |
 
 ## Next session
 
-S06 — Owner rules, part 1
+S07 — Owner rules, part 2
 
 ## Open issues
 

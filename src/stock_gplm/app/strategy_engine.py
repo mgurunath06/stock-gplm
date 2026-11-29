@@ -354,6 +354,37 @@ def _ema_of(m: LaneMarket, n: int) -> np.ndarray:
     return arr
 
 
+def owner_pullback_fill(m: LaneMarket, t: int, short: bool = False, fast: int = 13, cancel: int = 20,
+                        max_dist_pct: float = 0.003, max_wait: int = 400) -> tuple[int, float] | None:
+    """Return the owner's causal entry candle and price for a cross at ``t``.
+
+    Near crosses enter at the next open.  Far crosses place, on each later
+    candle, a limit at the fast EMA of the preceding completed candle.  The
+    limit is cancelled only when the preceding completed candle has undone the
+    EMA-fast/cancel-EMA relationship.
+    """
+    if max_dist_pct < 0 or max_wait < 1:
+        raise ValueError("max_dist_pct must be non-negative and max_wait must be positive")
+    n = len(m)
+    if t < 0 or t + 1 >= n:
+        return None
+    ef, ec = _ema_of(m, fast), _ema_of(m, cancel)
+    if not math.isfinite(float(ef[t])) or not math.isfinite(float(ec[t])):
+        return None
+    if abs(float(m.close[t]) - float(ef[t])) / float(ef[t]) <= max_dist_pct:
+        return t + 1, float(m.open[t + 1])
+    for j in range(t + 1, min(n, t + 1 + max_wait)):
+        if j - 1 > t and ((ef[j - 1] >= ec[j - 1]) if short else (ef[j - 1] <= ec[j - 1])):
+            return None
+        level = float(ef[j - 1])
+        if not math.isfinite(level):
+            continue
+        if (float(m.high[j]) >= level) if short else (float(m.low[j]) <= level):
+            opened = float(m.open[j])
+            return j, max(opened, level) if short else min(opened, level)
+    return None
+
+
 def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndarray | None,
           entry_px: float | None = None) -> tuple[int, float, str] | None:
     # entry_px: a limit fill inside candle t+1 (owner pullback entry) instead of its open
@@ -567,7 +598,8 @@ def simulate(m: LaneMarket, mask: np.ndarray, seg: tuple[int, int], p: Exit, buy
                 continue
             j, epx = fills[sig_t]
             t = j - 1
-        if sig_t < nxt or t < nxt or t + 1 > last:
+        entry_index = t + 1
+        if sig_t < nxt or t < nxt or entry_index > last:
             continue
         if m.intraday and not p.overnight and (sid[t + 1] != sid[t] or not m.entry_ok[t]):
             continue
@@ -575,24 +607,25 @@ def simulate(m: LaneMarket, mask: np.ndarray, seg: tuple[int, int], p: Exit, buy
         if fill is None:
             continue
         e, px, reason = fill
-        if hold and m._blocked_cum[min(e, len(m) - 1) + 1] - m._blocked_cum[t + 1] > 0:
+        if hold and m._blocked_cum[min(e, len(m) - 1) + 1] - m._blocked_cum[entry_index] > 0:
             continue  # the trade's own path touches a blocked (discontinuity) bar
-        ent = float(m.open[t + 1]) if epx is None else float(epx)
+        ent = float(m.open[entry_index]) if epx is None else float(epx)
         if short:
             net = (ent * (1 - sell) - px * (1 + buy)) / ent
             gross = 1 - px / ent
-            hi = float(m.high[t + 1:e + 1].max()) if e >= t + 1 else ent
-            lo = float(m.low[t + 1:e + 1].min()) if e >= t + 1 else ent
+            hi = float(m.high[entry_index:e + 1].max()) if e >= entry_index else ent
+            lo = float(m.low[entry_index:e + 1].min()) if e >= entry_index else ent
             mfe, mae = 1 - lo / ent, 1 - hi / ent
         else:
             net = px * (1 - sell) / (ent * (1 + buy)) - 1
             gross = px / ent - 1
-            hi = float(m.high[t + 1:e + 1].max()) if e >= t + 1 else ent
-            lo = float(m.low[t + 1:e + 1].min()) if e >= t + 1 else ent
+            hi = float(m.high[entry_index:e + 1].max()) if e >= entry_index else ent
+            lo = float(m.low[entry_index:e + 1].min()) if e >= entry_index else ent
             mfe, mae = hi / ent - 1, lo / ent - 1
-        trades.append({"t": t, "exit_index": e, "session_id": int(sid[t]), "entry_price": ent, "exit_price": px,
-                       "gross_return": gross, "net_return": net, "bars_held": e - t, "exit_reason": reason,
-                       "mfe": mfe, "mae": mae, "signal_t": sig_t})
+        trades.append({"t": t, "exit_index": e, "session_id": int(sid[t]), "entry_price": ent,
+                       "entry_index": entry_index, "exit_price": px, "gross_return": gross, "net_return": net,
+                       "bars_held": e - entry_index + 1, "exit_reason": reason, "mfe": mfe, "mae": mae,
+                       "signal_t": sig_t})
         if independent:
             nxt = e
     return trades
@@ -767,5 +800,5 @@ def final_read(res: Mapping[str, Any], li: LaneInputs, base_cache: dict[Any, Any
     return met
 
 
-__all__ = ["ENGINE_CONTRACT", "TRADE_FIELDS", "Exit", "LaneInputs", "baseline", "evaluate_strategy", "final_read", "lane_regimes",
-           "regime_breakdown", "segments", "simulate"]
+__all__ = ["ENGINE_CONTRACT", "TRADE_FIELDS", "Exit", "LaneInputs", "baseline", "evaluate_strategy", "final_read",
+           "lane_regimes", "owner_pullback_fill", "pullback_level", "regime_breakdown", "segments", "simulate"]

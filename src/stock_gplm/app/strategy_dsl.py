@@ -1037,6 +1037,55 @@ fn("cross_above", 2, 2, "a crosses above b on this bar")(
     lambda c, a, b: (_arr(c, a) > _arr(c, b)) & (shift(_arr(c, a), 1) <= shift(_arr(c, b), 1)))
 fn("cross_below", 2, 2, "a crosses below b on this bar")(
     lambda c, a, b: (_arr(c, a) < _arr(c, b)) & (shift(_arr(c, a), 1) >= shift(_arr(c, b), 1)))
+
+
+@fn("ema_pullback_entry", 0, 6,
+    "owner EMA entry ema_pullback_entry([fast=13, slow=20, max_distance_pct=0.003, max_wait=400, "
+    "side='long', cancel_ema=20]): a near cross signals immediately; a far cross waits for an intrabar touch "
+    "of the previous completed candle's fast EMA")
+def _ema_pullback_entry(c: Context, fast: Any = 13, slow: Any = 20, max_distance_pct: Any = 0.003,
+                        max_wait: Any = 400, side: Any = "long", cancel_ema: Any = 20) -> np.ndarray:
+    """Causal owner EMA-cross entry signal.
+
+    A cross whose close is within ``max_distance_pct`` of the fast EMA signals on
+    the cross candle.  A farther cross becomes pending until a later completed
+    candle touches the fast EMA level known at its open (the preceding candle's
+    EMA).  Cancellation likewise uses only the preceding completed candle.
+    Execution of far crosses uses ``strategy_engine.owner_pullback_fill``.
+    """
+    nf, ns, nc = _n(fast, "fast EMA"), _n(slow, "slow EMA"), _n(cancel_ema, "cancel EMA")
+    distance, wait = _f(max_distance_pct, "max distance"), _n(max_wait, "max wait")
+    if distance < 0:
+        raise DSLError("max distance must be non-negative")
+    if not isinstance(side, str) or side.lower() not in ("long", "short"):
+        raise DSLError("ema_pullback_entry side must be 'long' or 'short'")
+    short = side.lower() == "short"
+    ef, es, ec = ema(c.close, nf), ema(c.close, ns), ema(c.close, nc)
+    prev_f, prev_s = shift(ef, 1), shift(es, 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        far = np.abs(c.close - ef) / ef > distance
+    cross = ((ef < es) & (prev_f >= prev_s)) if short else ((ef > es) & (prev_f <= prev_s))
+    out = cross & ~far
+    pending_since: int | None = None
+    for i in range(c.n):
+        if cross[i] and far[i]:
+            pending_since = i
+            continue
+        if pending_since is None:
+            continue
+        if i - pending_since > wait:
+            pending_since = None
+            continue
+        if i <= pending_since:
+            continue
+        if i - 1 > pending_since and ((ef[i - 1] >= ec[i - 1]) if short else (ef[i - 1] <= ec[i - 1])):
+            pending_since = None
+            continue
+        level = ef[i - 1]
+        if (c.high[i] >= level) if short else (c.low[i] <= level):
+            out[i] = True
+            pending_since = None
+    return out
 fn("count", 2, 2, "number of bars in the last n where cond is true")(
     lambda c, k, n: rolling_sum(_bool(c, k).astype(float), _n(n)))
 fn("all_of", 2, 2, "cond true on each of the last n bars")(
