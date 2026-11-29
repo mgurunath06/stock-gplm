@@ -62,11 +62,12 @@
 | S35 | 2026-11-29 | 2233355 | 173 passed | Accepted (no fix needed) |
 | S36 | 2026-11-29 | 1ead543 | 368 passed (with S36b) | Accepted (fix: restored pre-S36 screener API, see S36b) |
 | S36b | 2026-11-29 | 1ead543 | 368 passed | Accepted after 2nd pass (fixes: pivot names clashed with r2; duplicate DSL names now refused; turns green = cross) |
-| S37 | 2026-11-29 | this commit | 373 passed | Accepted (fixes: ledger lookup tolerant of store doubles; S28 test double extended). Open: live notifier must honour the per-strategy alert switch (wire in S42) |
+| S37 | 2026-11-29 | 7b43a92 | 373 passed | Accepted (fixes: ledger lookup tolerant of store doubles; S28 test double extended). Open: live notifier must honour the per-strategy alert switch (wire in S42) |
+| S37a | 2026-11-29 | this commit | 376 passed | Accepted (no fix needed) |
 
 ## Next session
 
-S37a
+S37b
 
 ## Open issues
 

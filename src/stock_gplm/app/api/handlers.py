@@ -51,6 +51,7 @@ class ApiContext:
     allowed_origins: tuple[str, ...] = ()
     csrf_tokens: dict[str, str] = field(default_factory=dict)
     recommendation_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None
+    universe: Any = None
 
 
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -88,10 +89,10 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
             _audit(context, str(device_id), "browser_write", {"path": path}, "rejected", response)
         return response
 
-    if path == "/app/strategies":
+    if path in {"/app/strategies", "/app/today"}:
         if method != "GET":
             return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
-        return _static_page("strategies.html")
+        return _static_page(f"{path.rsplit('/', 1)[-1]}.html")
     if method == "POST" and headers.get("origin"):
         expected = context.csrf_tokens.get(str(device_id), "")
         if not expected or not hmac.compare_digest(headers.get("x-csrf-token", ""), expected):
@@ -123,6 +124,8 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET, POST"})
     if path == "/api/v1/health":
         return health(context)
+    if path == "/api/v1/today":
+        return today(context, query)
     if path == "/api/v1/signals":
         return signals(context, query)
     match = _STOCK_PATH.fullmatch(path)
@@ -147,6 +150,78 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
 def health(context: ApiContext) -> Response:
     all_events = context.event_log.tail(0)
     return _json(200, {"status": "ok", "last_event_seq": all_events[-1].seq if all_events else 0})
+
+
+def filter_today_signals(
+    rows: Iterable[Mapping[str, Any]],
+    timeframes: Iterable[str] = (),
+    sides: Iterable[str] = (),
+) -> list[dict[str, Any]]:
+    """Filter signal dictionaries without changing their event-ledger values."""
+
+    wanted_timeframes = {str(value).casefold() for value in timeframes if str(value).strip()}
+    wanted_sides = {_side_name(value).casefold() for value in sides if str(value).strip()}
+    answer: list[dict[str, Any]] = []
+    for source in rows:
+        row = dict(source)
+        timeframe = str(row.get("timeframe", row.get("tf", ""))).casefold()
+        side = _side_name(row.get("direction", row.get("side", ""))).casefold()
+        if wanted_timeframes and timeframe not in wanted_timeframes:
+            continue
+        if wanted_sides and side not in wanted_sides:
+            continue
+        row["timeframe"] = str(row.get("timeframe", row.get("tf", "")))
+        row["side"] = _side_name(row.get("direction", row.get("side", "")))
+        answer.append(row)
+    return answer
+
+
+def today(context: ApiContext, query: Mapping[str, str]) -> Response:
+    """Return the bounded, local-only data needed by the Today page."""
+
+    day = (context.today or datetime.now(IST).date()).isoformat()
+    all_events = context.event_log.tail(0)
+    bars = _today_bars(all_events, day)
+    universe = _today_universes(context, day)
+    symbols = _selected_symbols(query, universe)
+    raw_signals = [
+        _signal(event) for event in all_events
+        if event.kind == "signal" and _event_day(_signal(event), event.created_at) == day
+    ]
+    timeframes = _csv_values(query.get("timeframes", query.get("tf", "")))
+    sides = _csv_values(query.get("sides", query.get("side", "")))
+    signal_rows = filter_today_signals(raw_signals, timeframes, sides)
+    signal_counts: dict[str, int] = {}
+    for row in raw_signals:
+        symbol = _symbol(row)
+        signal_counts[symbol] = signal_counts.get(symbol, 0) + 1
+    outcomes = [
+        event for event in all_events
+        if event.kind == "outcome" and _event_day(_inner(event) or {}, event.created_at) == day
+    ]
+    closed_keys = {str(event.payload.get("key", "")) for event in all_events if event.kind == "outcome"}
+    alerts = [event for event in all_events if event.kind == "alert"
+              and _event_day(_inner(event) or {}, event.created_at) == day]
+    return _json(200, {
+        "date": day,
+        "readiness": _readiness_summary(all_events),
+        "watchlists": universe,
+        "indices": [_index_summary(name, aliases, bars) for name, aliases in (
+            ("NIFTY 50", ("NIFTY", "NIFTY50", "NIFTY 50")),
+            ("BANK NIFTY", ("BANKNIFTY", "NIFTYBANK", "NIFTY BANK", "BANK NIFTY")),
+        )],
+        "breadth": _breadth(bars, symbols),
+        "sectors": _sector_summaries(all_events, bars, signal_counts, day),
+        "signals": signal_rows,
+        "decisions": _decision_rows(context, all_events),
+        "numbers": {
+            "signals": len(raw_signals),
+            "paper_trades": len(outcomes),
+            "open": sum(str(event.payload.get("key", "")) not in closed_keys for event in alerts),
+            "closed_net_r": round(sum(float((_inner(event) or {}).get("r_multiple", 0.0) or 0.0)
+                                      for event in outcomes), 4),
+        },
+    })
 
 
 def signals(context: ApiContext, query: Mapping[str, str]) -> Response:
@@ -784,6 +859,199 @@ def _valid_action_token(context: ApiContext, confirmation_id: str, token: str) -
     return bool(record and hmac.compare_digest(str(record.get("action_token_hash", "")), _token_hash(token)))
 
 
+def _today_bars(events: Iterable[Event], day: str) -> dict[str, list[dict[str, Any]]]:
+    rows: dict[str, dict[str, dict[str, Any]]] = {}
+    for event in events:
+        if event.kind not in {"bar", "bar_correction"}:
+            continue
+        field = "bar" if event.kind == "bar" else "after"
+        payload = event.payload.get(field)
+        if not isinstance(payload, Mapping) or _event_day(payload, event.created_at) != day:
+            continue
+        symbol = _symbol(payload)
+        stamp = str(payload.get("minute_start", payload.get("t", event.created_at)))
+        rows.setdefault(symbol, {})[stamp] = dict(payload)
+    return {symbol: [by_time[key] for key in sorted(by_time)] for symbol, by_time in rows.items()}
+
+
+def _today_universes(context: ApiContext, day: str) -> dict[str, dict[str, Any]]:
+    result = {
+        "nifty200": {"label": "Nifty 200", "available": False, "symbols": []},
+        "nifty50": {"label": "Nifty 50", "available": False, "symbols": []},
+        "my": {"label": "My watchlist", "available": True, "storage": "browser", "symbols": []},
+        "fno": {"label": "F&O stocks", "available": False, "symbols": []},
+    }
+    source = context.universe
+    if source is None:
+        return result
+    try:
+        result["nifty200"].update(available=True, symbols=list(source.effective_universe(day)))
+        base = source._base()  # LiveUniverse is the audited parser; no provider file is changed here.
+        groups = base[1] if isinstance(base, tuple) and len(base) > 1 else {}
+        for key, values in dict(groups).items():
+            normal = re.sub(r"[^A-Z0-9]", "", str(key).upper())
+            if normal == "NIFTY50":
+                result["nifty50"].update(available=True, symbols=list(values))
+            if normal in {"FNO", "NIFTYFNO", "FUTURESOPTIONS"} or normal.endswith("FOSTOCKS"):
+                result["fno"].update(available=True, symbols=list(values))
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    return result
+
+
+def _selected_symbols(query: Mapping[str, str], universes: Mapping[str, Mapping[str, Any]]) -> set[str]:
+    explicit = {_symbol({"symbol": value}) for value in _csv_values(query.get("symbols", ""))}
+    if explicit:
+        return explicit
+    selected = query.get("watchlist", "nifty200").casefold()
+    row = universes.get(selected, universes.get("nifty200", {}))
+    return {_symbol({"symbol": value}) for value in row.get("symbols", [])}
+
+
+def _index_summary(
+    name: str, aliases: Iterable[str], bars: Mapping[str, list[dict[str, Any]]]
+) -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for alias in aliases:
+        rows = bars.get(re.sub(r"-EQ$", "", alias.upper()), [])
+        if rows:
+            break
+    closes = [float(row.get("close", row.get("c"))) for row in rows
+              if row.get("close", row.get("c")) is not None]
+    if not closes:
+        return {"name": name, "available": False, "sparkline": [], "trend_vs_ema20": None}
+    latest = closes[-1]
+    first_row = rows[0]
+    base = first_row.get("prev_close", first_row.get("previous_close", first_row.get("open", first_row.get("o"))))
+    base_value = float(base) if base not in (None, 0, "") else closes[0]
+    ema = closes[0]
+    alpha = 2.0 / 21.0
+    for close in closes[1:]:
+        ema = alpha * close + (1.0 - alpha) * ema
+    return {
+        "name": name,
+        "available": True,
+        "last": latest,
+        "change_pct": round((latest / base_value - 1.0) * 100.0, 3) if base_value else None,
+        "ema20": round(ema, 4),
+        "trend_vs_ema20": "above" if latest >= ema else "below",
+        "sparkline": closes[-120:],
+        "asof": str(rows[-1].get("minute_start", rows[-1].get("t", ""))),
+    }
+
+
+def _breadth(bars: Mapping[str, list[dict[str, Any]]], symbols: set[str]) -> dict[str, int]:
+    advancing = declining = unchanged = 0
+    for symbol in symbols:
+        rows = bars.get(symbol, [])
+        if not rows:
+            continue
+        latest = rows[-1]
+        close = latest.get("close", latest.get("c"))
+        base = latest.get("prev_close", latest.get("previous_close"))
+        if base is None:
+            base = rows[0].get("open", rows[0].get("o", rows[0].get("close", rows[0].get("c"))))
+        if close is None or base is None:
+            continue
+        if float(close) > float(base):
+            advancing += 1
+        elif float(close) < float(base):
+            declining += 1
+        else:
+            unchanged += 1
+    return {"advancers": advancing, "decliners": declining, "unchanged": unchanged,
+            "covered": advancing + declining + unchanged, "selected": len(symbols)}
+
+
+def _sector_summaries(
+    events: Iterable[Event],
+    bars: Mapping[str, list[dict[str, Any]]],
+    signal_counts: Mapping[str, int],
+    day: str,
+) -> list[dict[str, Any]]:
+    explicit: dict[str, dict[str, Any]] = {}
+    for event in events:
+        payload = _inner(event)
+        if not isinstance(payload, Mapping) or _event_day(payload, event.created_at) != day:
+            continue
+        if event.kind == "sector" or payload.get("record_type") == "sector_summary":
+            name = str(payload.get("sector", payload.get("name", ""))).strip()
+            if name:
+                explicit[name] = {"name": name, "change_pct": payload.get("change_pct"),
+                                  "signal_count": int(payload.get("signal_count", 0) or 0)}
+    if explicit:
+        return [explicit[key] for key in sorted(explicit)]
+    grouped: dict[str, list[tuple[float, int]]] = {}
+    for symbol, rows in bars.items():
+        if not rows:
+            continue
+        latest = rows[-1]
+        sector = str(latest.get("sector", "")).strip()
+        close = latest.get("close", latest.get("c"))
+        base = latest.get("prev_close", latest.get("previous_close", rows[0].get("open", rows[0].get("o"))))
+        if not sector or close is None or base in (None, 0, ""):
+            continue
+        grouped.setdefault(sector, []).append(((float(close) / float(base) - 1.0) * 100.0,
+                                                signal_counts.get(symbol, 0)))
+    return [{"name": name, "change_pct": round(sum(value for value, _ in rows) / len(rows), 3),
+             "signal_count": sum(count for _, count in rows)} for name, rows in sorted(grouped.items())]
+
+
+def _readiness_summary(events: Iterable[Event]) -> dict[str, Any]:
+    for event in reversed(list(events)):
+        payload = _inner(event)
+        if not isinstance(payload, Mapping):
+            continue
+        if event.kind != "readiness" and payload.get("record_type") != "readiness" and "states" not in payload:
+            continue
+        state = str(payload.get("state", payload.get("status", "pending"))).casefold()
+        colour = "green" if state in {"ready", "green"} else "red" if state in {"red", "failed", "error"} else "amber"
+        return {"status": colour, "state": state, "message": payload.get("message", "Readiness pending"),
+                "needs_owner": bool(payload.get("needs_owner", False)), "updated_at": payload.get("updated_at")}
+    return {"status": "amber", "state": "unknown", "message": "No readiness result recorded",
+            "needs_owner": False, "updated_at": None}
+
+
+def _decision_rows(context: ApiContext, events: Iterable[Event]) -> list[dict[str, Any]]:
+    rows = [{"kind": "confirmation", "title": item["action"], "detail": item.get("args", {}),
+             "expires": item.get("expires")} for item in pending_confirmations(context)]
+    for event in events:
+        payload = _inner(event)
+        if not isinstance(payload, Mapping):
+            continue
+        record_type = str(payload.get("record_type", ""))
+        if record_type in {"drift_pause", "drift_alert", "drift_recovery_proposed"} or (
+            event.kind == "drift" and payload.get("needs_owner")
+        ):
+            rows.append({"kind": "drift", "title": str(payload.get("strategy_id", "Drift pause")),
+                         "detail": str(payload.get("message", payload.get("reason", "Owner decision required")))})
+    try:
+        for item in _current_recommendations(context):
+            recommendation = item.as_dict()
+            if recommendation.get("target_state") is not None:
+                rows.append({"kind": "recommendation", "title": recommendation["strategy_id"],
+                             "detail": f"{recommendation['badge']}: {'; '.join(recommendation['reasons'])}"})
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    return rows
+
+
+def _event_day(payload: Mapping[str, Any], fallback: str) -> str:
+    for field in ("bar_time", "minute_start", "t", "exit_time", "entry_time", "updated_at", "date"):
+        value = payload.get(field)
+        if value:
+            return str(value)[:10]
+    return str(fallback)[:10]
+
+
+def _csv_values(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in str(value).split(",") if item.strip())
+
+
+def _side_name(value: Any) -> str:
+    return "Short" if str(value).casefold() in {"short", "sell", "bearish", "down"} else "Long"
+
+
 def _headers(request: Mapping[str, Any]) -> dict[str, str]:
     return {str(key).casefold(): str(value) for key, value in dict(request.get("headers") or {}).items()}
 
@@ -927,7 +1195,7 @@ def _openapi_path() -> Path:
 
 
 def _static_page(name: str) -> Response:
-    if name not in {"strategies.html"}:
+    if name not in {"strategies.html", "today.html"}:
         return _json(404, {"error": "not_found"})
     path = Path(__file__).parent.parent / "static" / name
     try:
@@ -945,4 +1213,4 @@ def _docs_html() -> bytes:
 <pre id=\"spec\">Loading...</pre><script>fetch('/openapi.json').then(r=>r.json()).then(x=>spec.textContent=JSON.stringify(x,null,2)).catch(e=>spec.textContent=e)</script></body></html>"""
 
 
-__all__ = ["ApiContext", "Response", "events", "handle"]
+__all__ = ["ApiContext", "Response", "events", "filter_today_signals", "handle", "today"]

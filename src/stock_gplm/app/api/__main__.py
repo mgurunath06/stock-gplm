@@ -16,6 +16,7 @@ from ..notify_ntfy import NtfyNotifier
 from ..receiver import control_home, event_log_path
 from ..settings import load
 from ..strategy_library import StrategyLibrary
+from ..universe import LiveUniverse
 from .auth import TokenStore
 from .handlers import ApiContext, handle
 from .worker import ApiWorker
@@ -98,6 +99,7 @@ def build_context(
         supervisor_client=supervisor_client,
         public_base_url=public_base_url,
         allowed_origins=allowed,
+        universe=LiveUniverse(settings.home),
     )
 
 

@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM API", "version": "1.4.0"},
+  "info": {"title": "Stock GPLM API", "version": "1.5.0"},
   "servers": [{"url": "http://127.0.0.1:8766"}],
   "components": {
     "securitySchemes": {
@@ -13,6 +13,12 @@
       }},
       "Health": {"type": "object", "required": ["status", "last_event_seq"], "properties": {"status": {"const": "ok"}, "last_event_seq": {"type": "integer"}}},
       "Signals": {"type": "object", "required": ["date", "signals"], "properties": {"date": {"type": "string", "format": "date"}, "signals": {"type": "array", "items": {"type": "object"}}}},
+      "Today": {"type": "object", "required": ["date", "readiness", "watchlists", "indices", "breadth", "sectors", "signals", "decisions", "numbers"], "properties": {
+        "date": {"type": "string", "format": "date"}, "readiness": {"type": "object"}, "watchlists": {"type": "object"},
+        "indices": {"type": "array", "items": {"type": "object"}}, "breadth": {"type": "object"},
+        "sectors": {"type": "array", "items": {"type": "object"}}, "signals": {"type": "array", "items": {"type": "object"}},
+        "decisions": {"type": "array", "items": {"type": "object"}}, "numbers": {"type": "object"}
+      }},
       "Stock": {"type": "object", "required": ["symbol", "latest_candles", "signals", "fires", "paper_trades"], "properties": {
         "symbol": {"type": "string"}, "latest_candles": {"type": "array", "items": {"type": "object"}},
         "signals": {"type": "array", "items": {"type": "object"}}, "fires": {"type": "array", "items": {"type": "object"}},
@@ -45,7 +51,14 @@
     "/docs": {"get": {"summary": "Static API documentation", "security": [], "responses": {"200": {"description": "HTML documentation"}}}},
     "/openapi.json": {"get": {"summary": "This OpenAPI contract", "security": [], "responses": {"200": {"description": "OpenAPI JSON"}}}},
     "/app/strategies": {"get": {"summary": "Authenticated self-contained Strategies page", "responses": {"200": {"description": "Strategies HTML"}, "401": {"description": "Unknown or revoked token"}}}},
+    "/app/today": {"get": {"summary": "Authenticated self-contained Today page", "responses": {"200": {"description": "Today HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/health": {"get": {"summary": "API and event-ledger health", "responses": {"200": {"description": "Healthy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/today": {"get": {"summary": "Local-only Today dashboard data", "parameters": [
+      {"name": "watchlist", "in": "query", "schema": {"enum": ["nifty200", "nifty50", "my", "fno"], "default": "nifty200"}},
+      {"name": "symbols", "in": "query", "schema": {"type": "string"}},
+      {"name": "timeframes", "in": "query", "schema": {"type": "string"}},
+      {"name": "sides", "in": "query", "schema": {"type": "string"}}
+    ], "responses": {"200": {"description": "Today dashboard snapshot", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Today"}}}}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/signals": {"get": {"summary": "Today's signals", "parameters": [
       {"name": "tf", "in": "query", "schema": {"type": "string"}},
       {"name": "side", "in": "query", "schema": {"type": "string"}},

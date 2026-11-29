@@ -21,6 +21,7 @@ header{height:68px;border-bottom:1px solid var(--line);display:flex;align-items:
 <body>
 <header><div><h1>Strategy control</h1><p>Research evidence → owner decision → next candle</p></div><div class="status"><span class="dot"></span><span>API</span></div></header>
 <div class="shell">
+  <nav aria-label="Main navigation" style="display:flex;gap:8px;margin-bottom:16px"><a href="/app/today" style="min-height:44px;display:grid;place-items:center;padding:0 14px;color:var(--muted)">Today</a><a href="/app/strategies" style="min-height:44px;display:grid;place-items:center;padding:0 14px;color:var(--text);background:#142443;border-radius:8px">Strategies</a><a href="/app/stock" style="min-height:44px;display:grid;place-items:center;padding:0 14px;color:var(--muted)">Stock</a><a href="/app/health" style="min-height:44px;display:grid;place-items:center;padding:0 14px;color:var(--muted)">Health</a></nav>
   <nav class="tabs" id="stateTabs" aria-label="Strategy state">
     <button class="tab on" data-state="Draft">Draft <span class="count">0</span></button>
     <button class="tab" data-state="Backtested">Backtested <span class="count">0</span></button>
