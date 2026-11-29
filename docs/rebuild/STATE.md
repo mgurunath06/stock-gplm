@@ -74,11 +74,12 @@
 | S43 | 2026-11-29 | 33798d4 | 415 passed; gradlew testDebugUnitTest (23) + assembleDebug + assembleRelease OK | Accepted after a Codex fix pass (first pass broke the API worker cursor, the S29 Took/Skip contract and made the background worker reference writes); Claude added fragment-ktx for release lint |
 | S44 | 2026-11-29 | fb21d81 | 420 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted. Stocks tab switched to the live universe in S45 |
 | S45 | 2026-11-29 | 2cd9d56 | 423 passed; gradlew test (35) + assembleDebug + assembleRelease OK | Accepted (API still allows an omitted reason on recommendation apply for S35 compatibility; the phone requires one) |
-| S46 | 2026-11-29 | this commit | 425 passed; gradlew test (40) + assembleDebug + assembleRelease OK | Accepted after 3 Claude compile fixes (internal weight import x2, missing OptIn for ModalBottomSheet, duplicate test fake) |
+| S46 | 2026-11-29 | fd07b2d | 425 passed; gradlew test (40) + assembleDebug + assembleRelease OK | Accepted after 3 Claude compile fixes (internal weight import x2, missing OptIn for ModalBottomSheet, duplicate test fake) |
+| S47 | 2026-11-29 | this commit | 428 passed; gradlew test (46) + assembleDebug + assembleRelease OK | Accepted after 2 Claude compile fixes (ReadinessWire clashed with the Today one; duplicate test fake). Note: test_s29 confirmation-expiry test failed once and passed on rerun - timing-sensitive |
 
 ## Next session
 
-S47
+S48
 
 ## Open issues
 

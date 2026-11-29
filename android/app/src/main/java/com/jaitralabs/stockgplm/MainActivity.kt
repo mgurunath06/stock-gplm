@@ -295,6 +295,7 @@ private fun AppShell(
 ) {
     val context = LocalContext.current
     val repository = remember(context) { StockGplmRuntime.repository(context) }
+    val confirmationHelper = remember(context) { StockGplmRuntime.confirmationHelper(context) }
     val strategyController = remember(context) { StockGplmRuntime.strategyController(context) }
     val journalController = remember(context) { StockGplmRuntime.journalController(context) }
     var selectedIndex by remember {
@@ -402,26 +403,16 @@ private fun AppShell(
             } else {
                 StrategiesScreen(repository, strategyController, Modifier.padding(padding))
             }
-            AppTab.Health -> SettingsScreen(pairedPc, onUnpair, Modifier.padding(padding))
-        }
-    }
-}
-
-@Composable
-private fun SettingsScreen(pairedPc: String, onUnpair: () -> Unit, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.fillMaxSize().background(Background)
-            .verticalScroll(rememberScrollState()).padding(20.dp),
-    ) {
-        Text("Health & settings", style = MaterialTheme.typography.headlineSmall)
-        Spacer(Modifier.height(16.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = CardColor), modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Paired PC", color = TextMuted)
-                Text(pairedPc.ifBlank { "Stock GPLM PC" })
-                Text("The device token is encrypted by a non-exportable Android Keystore key.", color = TextMuted)
-                Button(modifier = Modifier.sizeIn(minHeight = 44.dp), onClick = onUnpair) { Text("Unpair") }
-                NtfySettingsCard(LocalContext.current)
+            AppTab.Health -> if (repository == null || confirmationHelper == null) {
+                PlaceholderScreen("System health unavailable", Modifier.padding(padding))
+            } else {
+                HealthScreen(
+                    repository = repository,
+                    confirmationHelper = confirmationHelper,
+                    pairedPc = pairedPc,
+                    onSelfRevoked = onUnpair,
+                    modifier = Modifier.padding(padding),
+                )
             }
         }
     }

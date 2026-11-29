@@ -11,9 +11,11 @@
       "Event": {"type": "object", "required": ["seq", "kind", "created_at", "payload"], "properties": {
         "seq": {"type": "integer"}, "kind": {"type": "string"}, "created_at": {"type": "string"}, "payload": {"type": "object"}
       }},
-      "Health": {"type": "object", "required": ["status", "last_event_seq", "readiness", "storage", "processes", "collector"], "properties": {
+      "Health": {"type": "object", "required": ["status", "last_event_seq", "readiness", "storage", "processes", "collector", "paired_devices", "current_device_id"], "properties": {
         "status": {"const": "ok"}, "last_event_seq": {"type": "integer"}, "readiness": {"type": "object"},
-        "storage": {"type": "object"}, "processes": {"type": "array", "items": {"type": "object"}}, "collector": {"type": "object"}
+        "storage": {"type": "object"}, "processes": {"type": "array", "items": {"type": "object"}}, "collector": {"type": "object"},
+        "paired_devices": {"type": "array", "items": {"$ref": "#/components/schemas/PairedDevice"}},
+        "current_device_id": {"type": ["string", "null"]}
       }},
       "Signals": {"type": "object", "required": ["date", "signals"], "properties": {"date": {"type": "string", "format": "date"}, "signals": {"type": "array", "items": {"type": "object"}}}},
       "AlertHistory": {"type": "object", "required": ["alerts", "next_cursor", "has_more"], "properties": {

@@ -146,7 +146,7 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     if method != "GET":
         return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET, POST"})
     if path == "/api/v1/health":
-        return health(context)
+        return health(context, str(device_id))
     if path == "/api/v1/today":
         return today(context, query)
     if path == "/api/v1/signals":
@@ -182,7 +182,7 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     return _json(404, {"error": "not_found"})
 
 
-def health(context: ApiContext) -> Response:
+def health(context: ApiContext, current_device_id: str | None = None) -> Response:
     all_events = context.event_log.tail(0)
     now = _now(context)
     days = _readiness_history(all_events, context.today or now.astimezone(IST).date())
@@ -195,6 +195,7 @@ def health(context: ApiContext) -> Response:
         "processes": _health_processes(context, all_events, now),
         "collector": _collector_summary(all_events, now),
         "paired_devices": context.token_store.devices(),
+        "current_device_id": current_device_id,
     })
 
 
