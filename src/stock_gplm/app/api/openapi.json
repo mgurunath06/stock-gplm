@@ -16,6 +16,7 @@
         "storage": {"type": "object"}, "processes": {"type": "array", "items": {"type": "object"}}, "collector": {"type": "object"}
       }},
       "Signals": {"type": "object", "required": ["date", "signals"], "properties": {"date": {"type": "string", "format": "date"}, "signals": {"type": "array", "items": {"type": "object"}}}},
+      "Universe": {"type": "object", "required": ["date", "symbols"], "properties": {"date": {"type": "string", "format": "date"}, "symbols": {"type": "array", "items": {"type": "string"}}}},
       "Today": {"type": "object", "required": ["date", "readiness", "watchlists", "indices", "breadth", "sectors", "signals", "decisions", "numbers"], "properties": {
         "date": {"type": "string", "format": "date"}, "readiness": {"type": "object"}, "watchlists": {"type": "object"},
         "indices": {"type": "array", "items": {"type": "object"}}, "breadth": {"type": "object"},
@@ -86,6 +87,7 @@
       {"name": "strategy", "in": "query", "schema": {"type": "string"}},
       {"name": "state", "in": "query", "schema": {"type": "string"}}
     ], "responses": {"200": {"description": "Filtered signals", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Signals"}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/universe": {"get": {"summary": "Configured local live-universe symbols", "responses": {"200": {"description": "Live universe", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Universe"}}}}, "401": {"description": "Unknown or revoked token"}, "503": {"description": "Configured universe unavailable"}}}},
     "/api/v1/stocks/{symbol}": {"get": {"summary": "Stock candles, signals, fires, and paper trades", "parameters": [
       {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}}
     ], "responses": {"200": {"description": "Stock detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Stock"}}}}, "401": {"description": "Unknown or revoked token"}}}},
@@ -124,7 +126,7 @@
     "/api/v1/recommendations/{id}/apply": {"post": {"summary": "Request confirmation to apply a lifecycle recommendation", "parameters": [
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Recommendation does not change state"}, "404": {"description": "No recommendation"}}}},
+    ], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"reason": {"type": "string", "minLength": 3}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Recommendation does not change state or a supplied reason is too short"}, "404": {"description": "No recommendation"}}}},
     "/api/v1/confirmations/{id}/confirm": {"post": {"summary": "Execute one pending confirmation", "parameters": [
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
@@ -132,11 +134,11 @@
     "/api/v1/strategies/{id}/state": {"post": {"summary": "Request a confirmed strategy state transition", "parameters": [
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "responses": {"202": {"description": "Confirmation requested"}}}},
+    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["to_state", "reason"], "properties": {"to_state": {"type": "string"}, "reason": {"type": "string", "minLength": 3}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Reason is too short"}}}},
     "/api/v1/strategies/{id}/alerts": {"post": {"summary": "Request a confirmed per-strategy push-alert change; enable is Active-only", "parameters": [
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["enabled", "reason"], "properties": {"enabled": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Invalid request or non-Active enable refused"}}}},
+    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["enabled", "reason"], "properties": {"enabled": {"type": "boolean"}, "reason": {"type": "string", "minLength": 3}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Invalid request or non-Active enable refused"}}}},
     "/api/v1/signals/{key}/took": {"post": {"summary": "Record once that the owner took a signal", "responses": {"200": {"description": "Recorded or already recorded"}}}},
     "/api/v1/signals/{key}/skip": {"post": {"summary": "Record once that the owner skipped a signal", "responses": {"200": {"description": "Recorded or already recorded"}}}},
     "/api/v1/signals/{key}/taken": {"post": {"summary": "Request confirmation for the Android Taken action", "responses": {"202": {"description": "Confirmation requested"}}}},

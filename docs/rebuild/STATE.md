@@ -72,11 +72,12 @@
 | S41 | 2026-11-29 | 30e0829 | 405 passed; gradlew testDebugUnitTest (14) + assembleDebug OK | Accepted (no fix needed) |
 | S42 | 2026-11-29 | 64f33d8 | 410 passed; gradlew testDebugUnitTest (19) + assembleDebug OK | Accepted (no fix needed; pushes only from the owner's ntfy on Oracle, no FCM). Release lint fix (fragment-ktx 1.8.5) in the S43 commit |
 | S43 | 2026-11-29 | 33798d4 | 415 passed; gradlew testDebugUnitTest (23) + assembleDebug + assembleRelease OK | Accepted after a Codex fix pass (first pass broke the API worker cursor, the S29 Took/Skip contract and made the background worker reference writes); Claude added fragment-ktx for release lint |
-| S44 | 2026-11-29 | this commit | 420 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted. Open: Stocks tab lists live-signal symbols; S45 adds a universe read route so it lists the live universe |
+| S44 | 2026-11-29 | fb21d81 | 420 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted. Stocks tab switched to the live universe in S45 |
+| S45 | 2026-11-29 | this commit | 423 passed; gradlew test (35) + assembleDebug + assembleRelease OK | Accepted (API still allows an omitted reason on recommendation apply for S35 compatibility; the phone requires one) |
 
 ## Next session
 
-S45
+S46
 
 ## Open issues
 

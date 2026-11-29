@@ -203,11 +203,9 @@ object OrderTicketBuilder {
 object StockUniverseParser {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun symbols(signalsPayload: String): List<String> = runCatching {
-        json.parseToJsonElement(signalsPayload).jsonObject["signals"]?.jsonArray.orEmpty()
-            .mapNotNull { row ->
-                row.jsonObject["symbol"]?.let { (it as? JsonPrimitive)?.contentOrNull }
-            }
+    fun symbols(universePayload: String): List<String> = runCatching {
+        json.parseToJsonElement(universePayload).jsonObject["symbols"]?.jsonArray.orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             .map { it.uppercase().removeSuffix("-EQ") }
             .filter(String::isNotBlank)
             .distinct()

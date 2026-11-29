@@ -161,6 +161,8 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return stock(context, match.group(1))
     if path == "/api/v1/strategies":
         return strategies(context)
+    if path == "/api/v1/universe":
+        return universe(context)
     if path == "/api/v1/recommendations":
         return recommendations(context)
     match = _STRATEGY_PATH.fullmatch(path)
@@ -644,6 +646,13 @@ def strategy_versions(context: ApiContext, strategy_id: str) -> Response:
             "definition": strategy.doc,
         })
     current = versions[-1]
+    paper = []
+    for event in context.event_log.tail(0):
+        payload = _inner(event)
+        if (event.kind == "outcome" and isinstance(payload, Mapping)
+                and str(payload.get("strategy_id", payload.get("strategy", ""))) == strategy_id
+                and str(payload.get("strategy_version", payload.get("version", ""))) == str(current.version)):
+            paper.append(payload)
     gate_rows = [row for row in _campaign_ledger(context).rows()
                  if str(row.get("strategy_id", "")) == strategy_id]
     recommendation = next((item.as_dict() for item in _current_recommendations(context)
@@ -661,6 +670,11 @@ def strategy_versions(context: ApiContext, strategy_id: str) -> Response:
         "versions": rows,
         "history": list(state_row.get("transitions") or []),
         "gate_rows": gate_rows,
+        "paper": {
+            "closed": len(paper),
+            "average_net_return_pct": _average(paper, "net_return_pct"),
+            "average_r_multiple": _average(paper, "r_multiple"),
+        },
         "recommendation": recommendation,
     })
 
@@ -669,6 +683,20 @@ def recommendations(context: ApiContext) -> Response:
     """List pure recommendations; reading them never mutates lifecycle state."""
 
     return _json(200, {"recommendations": [item.as_dict() for item in _current_recommendations(context)]})
+
+
+def universe(context: ApiContext) -> Response:
+    """Return the configured live universe without contacting a provider."""
+
+    day = (context.today or _now(context).astimezone(IST).date()).isoformat()
+    source = context.universe
+    if source is None:
+        return _json(200, {"date": day, "symbols": []})
+    try:
+        symbols = list(source.effective_universe(day))
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        return _json(503, {"error": "universe_unavailable", "detail": str(exc)})
+    return _json(200, {"date": day, "symbols": symbols})
 
 
 def processes(context: ApiContext) -> Response:
@@ -837,9 +865,14 @@ def _handle_write(
             args: dict[str, Any] = {}
             match = _STRATEGY_STATE_PATH.fullmatch(path)
             if match:
-                action = "strategy_state"
-                args = {"strategy_id": unquote(match.group(1)), "to_state": body.get("to_state"),
-                        "reason": body.get("reason", "")}
+                reason = str(body.get("reason", "")).strip()
+                if len(reason) < 3:
+                    response = _json(400, {"error": "reason must be at least 3 characters"})
+                    action = None
+                else:
+                    action = "strategy_state"
+                    args = {"strategy_id": unquote(match.group(1)), "to_state": body.get("to_state"),
+                            "reason": reason}
             match = _STRATEGY_ALERTS_PATH.fullmatch(path)
             if match:
                 strategy_id = unquote(match.group(1))
@@ -852,8 +885,8 @@ def _handle_write(
                 elif not isinstance(enabled, bool):
                     response = _json(400, {"error": "enabled must be true or false"})
                     action = None
-                elif not reason:
-                    response = _json(400, {"error": "reason is required"})
+                elif len(reason) < 3:
+                    response = _json(400, {"error": "reason must be at least 3 characters"})
                     action = None
                 elif enabled and strategy.state != "Active":
                     response = _json(400, {"error": "only Active strategies can enable pushes"})
@@ -901,10 +934,16 @@ def _handle_write(
                            "rejected", response)
                     action = None
                 else:
+                    owner_reason = str(body.get("reason", "")).strip()
+                    if "reason" in body and len(owner_reason) < 3:
+                        response = _json(400, {"error": "reason must be at least 3 characters"})
+                        action = None
+                        item = None
+                if item is not None and item.target_state is not None:
                     action = "apply_recommendation"
                     args = {"strategy_id": item.strategy_id, "version": item.version,
                             "badge": item.badge, "target_state": item.target_state,
-                            "reasons": list(item.reasons), "owner_reason": str(body.get("reason", "")).strip()}
+                            "reasons": list(item.reasons), "owner_reason": owner_reason}
             match = _DEVICE_REVOKE_PATH.fullmatch(path)
             if match:
                 token_id = unquote(match.group(1))
@@ -923,10 +962,12 @@ def _handle_write(
                     args = {"device_id": token_id, "device_name": str(device.get("name", ""))}
             if action is None:
                 read_only = path in {"/api/v1/health", "/api/v1/signals", "/api/v1/processes",
-                                     "/api/v1/why", "/api/v1/events", "/api/v1/recommendations"} \
+                                     "/api/v1/why", "/api/v1/events", "/api/v1/recommendations",
+                                     "/api/v1/universe"} \
                     or bool(_STOCK_PATH.fullmatch(path)) \
                     or bool(_STRATEGY_PATH.fullmatch(path))
                 if (not _RECOMMENDATION_APPLY_PATH.fullmatch(path)
+                        and not _STRATEGY_STATE_PATH.fullmatch(path)
                         and not _STRATEGY_ALERTS_PATH.fullmatch(path)
                         and not _DRIFT_DECISION_PATH.fullmatch(path)
                         and not _PROCESS_ACTION_PATH.fullmatch(path)

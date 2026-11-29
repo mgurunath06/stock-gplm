@@ -84,7 +84,7 @@ fun StocksScreen(
     var symbols by remember { mutableStateOf(emptyList<String>()) }
     var offline by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(repository) {
-        repository.signals().collect { result ->
+        repository.universe().collect { result ->
             result.payload?.let { symbols = StockUniverseParser.symbols(it) }
             offline = result.status.takeIf { result.offline }
         }
@@ -94,7 +94,7 @@ fun StocksScreen(
     }
     Column(modifier.fillMaxSize().background(Background).padding(16.dp)) {
         Text("Stocks", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Search the live signal universe", color = TextMuted)
+        Text("Search the configured live universe", color = TextMuted)
         offline?.let { Text(it, color = Amber, style = MaterialTheme.typography.bodySmall) }
         OutlinedTextField(
             value = query,

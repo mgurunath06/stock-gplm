@@ -25,6 +25,7 @@ class StockRepository(
 ) {
     fun today(): Flow<RepositoryState> = load(CacheRequest(CacheKind.TODAY), api::today)
     fun signals(): Flow<RepositoryState> = load(CacheRequest(CacheKind.SIGNALS), api::signals)
+    fun universe(): Flow<RepositoryState> = load(CacheRequest(CacheKind.STOCK, "universe"), api::universe)
     fun strategies(): Flow<RepositoryState> = load(CacheRequest(CacheKind.STRATEGIES), api::strategies)
     fun stock(symbol: String): Flow<RepositoryState> =
         load(CacheRequest(CacheKind.STOCK, symbol.uppercase())) { api.stock(symbol.uppercase()) }

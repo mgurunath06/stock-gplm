@@ -34,6 +34,9 @@ interface StockApi {
         @Query("state") state: String? = null,
     ): Response<JsonElement>
 
+    @GET("api/v1/universe")
+    suspend fun universe(): Response<JsonElement>
+
     @GET("api/v1/stocks/{symbol}")
     suspend fun stock(@Path("symbol") symbol: String): Response<JsonElement>
 
@@ -96,6 +99,7 @@ data class ApiPayload(
 interface ReadApi {
     suspend fun today(): ApiPayload
     suspend fun signals(): ApiPayload
+    suspend fun universe(): ApiPayload = error("Universe is not supported")
     suspend fun strategies(): ApiPayload
     suspend fun stock(symbol: String): ApiPayload
     suspend fun bars(symbol: String, timeframe: String): ApiPayload = error("Bars are not supported")
@@ -108,6 +112,7 @@ interface ReadApi {
 class RetrofitReadApi(private val service: StockApi) : ReadApi {
     override suspend fun today(): ApiPayload = service.today().payload()
     override suspend fun signals(): ApiPayload = service.signals().payload()
+    override suspend fun universe(): ApiPayload = service.universe().payload()
     override suspend fun strategies(): ApiPayload = service.strategies().payload()
     override suspend fun stock(symbol: String): ApiPayload = service.stock(symbol).payload()
     override suspend fun bars(symbol: String, timeframe: String): ApiPayload =

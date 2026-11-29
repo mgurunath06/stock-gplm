@@ -286,6 +286,7 @@ private fun AppShell(
 ) {
     val context = LocalContext.current
     val repository = remember(context) { StockGplmRuntime.repository(context) }
+    val strategyController = remember(context) { StockGplmRuntime.strategyController(context) }
     var selectedIndex by remember {
         mutableIntStateOf(
             when {
@@ -363,7 +364,11 @@ private fun AppShell(
                     )
                 }
             }
-            AppTab.Strategies -> PlaceholderScreen("Strategies", Modifier.padding(padding))
+            AppTab.Strategies -> if (repository == null || strategyController == null) {
+                PlaceholderScreen("Strategies data unavailable", Modifier.padding(padding))
+            } else {
+                StrategiesScreen(repository, strategyController, Modifier.padding(padding))
+            }
             AppTab.Health -> SettingsScreen(pairedPc, onUnpair, Modifier.padding(padding))
         }
     }

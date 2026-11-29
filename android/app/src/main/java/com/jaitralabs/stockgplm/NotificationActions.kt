@@ -24,6 +24,10 @@ object StockGplmRuntime {
 
     fun confirmationHelper(context: Context): ConfirmationHelper? =
         service(context)?.let { ConfirmationHelper(RetrofitWriteApi(it)) }
+
+    fun strategyController(context: Context): StrategyController? = service(context)?.let {
+        StrategyController(it, ConfirmationHelper(RetrofitWriteApi(it)))
+    }
 }
 
 enum class PhoneNotificationAction {
