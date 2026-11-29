@@ -42,6 +42,8 @@ from .strategy_library import StrategyDef
 # v3 (2026-11-20): intraday square-off at 15:15 IST and no new entries after 14:45 IST (owner session rules).
 # v4 (2026-11-20): owner swing exit (exit.swing_stop: stop 0.2% beyond the last swing low/high, target 2x risk).
 # v5: with the swing exit, intraday trades have no bar limit: stop, target or the 15:15 square-off only.
+# S09 (2026-11-29): one entry/exit evaluator; results are unchanged for every existing strategy, so the contract
+# stays v5 and cached research stays valid. Only the new owner ema_pullback_entry strategies use the limit fill.
 ENGINE_CONTRACT = "stock-gplm.strategy-engine.v5"
 
 
@@ -678,6 +680,102 @@ def simulate(m: LaneMarket, mask: np.ndarray, seg: tuple[int, int], p: Exit, buy
     return trades
 
 
+@dataclass(frozen=True)
+class EntryExitEvaluation:
+    """Pure in-memory result of one strategy definition on one lane segment."""
+
+    signals: np.ndarray
+    exit_signals: np.ndarray | None
+    exit: Exit
+    trades: list[dict[str, Any]]
+
+
+def _literal(node: tuple) -> float | str | None:
+    if node[0] == "num":
+        return float(node[1])
+    if node[0] == "str":
+        return str(node[1])
+    return None
+
+
+def _owner_pullback_args(s: StrategyDef, params: Mapping[str, Any]) -> tuple[int, int, float, int, str, int] | None:
+    """Constants from a root ``ema_pullback_entry`` call, after parameter substitution."""
+    if s.entry_node is None:
+        return None
+    node = dsl.substitute(s.entry_node, params)
+    if node[0] != "call" or node[1] != "ema_pullback_entry":
+        return None
+    values: list[float | str] = [13.0, 20.0, 0.003, 400.0, "long", 20.0]
+    for i, arg in enumerate(node[2]):
+        value = _literal(arg)
+        if value is None:
+            return None
+        values[i] = value
+    return int(values[0]), int(values[1]), float(values[2]), int(values[3]), str(values[4]), int(values[5])
+
+
+def _owner_pullback_fills(s: StrategyDef, params: Mapping[str, Any], m: LaneMarket,
+                          signals: np.ndarray) -> dict[int, tuple[int, float] | None] | None:
+    """Map the DSL's signal candle to the owner's causal open/limit fill."""
+    args = _owner_pullback_args(s, params)
+    if args is None:
+        return None
+    fast, slow, distance, wait, side, cancel = args
+    short = side.lower() == "short"
+    ef, es, ec = _ema_of(m, fast), _ema_of(m, slow), _ema_of(m, cancel)
+    prev_f, prev_s = np.r_[np.nan, ef[:-1]], np.r_[np.nan, es[:-1]]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        far = np.abs(m.close - ef) / ef > distance
+    cross = ((ef < es) & (prev_f >= prev_s)) if short else ((ef > es) & (prev_f <= prev_s))
+    fills: dict[int, tuple[int, float] | None] = {}
+    pending: int | None = None
+    for i in range(len(m)):
+        if cross[i] and far[i]:
+            pending = i
+            continue
+        if cross[i] and signals[i]:
+            fills[i] = owner_pullback_fill(m, i, short, fast, cancel, distance, wait)
+        if pending is None:
+            continue
+        if i - pending > wait:
+            pending = None
+            continue
+        if i <= pending:
+            continue
+        if i - 1 > pending and ((ef[i - 1] >= ec[i - 1]) if short else (ef[i - 1] <= ec[i - 1])):
+            pending = None
+            continue
+        level = float(ef[i - 1])
+        touched = (float(m.high[i]) >= level) if short else (float(m.low[i]) <= level)
+        if touched:
+            if signals[i]:
+                fills[i] = owner_pullback_fill(m, pending, short, fast, cancel, distance, wait)
+            pending = None
+    return fills
+
+
+def evaluate_entry_exit(s: StrategyDef, ctx: dsl.Context, m: LaneMarket, seg: tuple[int, int],
+                        buy: float, sell: float, params: Mapping[str, Any] | None = None, *,
+                        exit_policy: Exit | None = None, independent: bool = True,
+                        fired: np.ndarray | None = None, signals: np.ndarray | None = None,
+                        exit_signals: np.ndarray | None = None) -> EntryExitEvaluation:
+    """Evaluate a declarative entry and every supported exit on an in-memory lane.
+
+    ``exit_policy`` lets callers apply already-resolved stock settings without making this function read files.
+    When omitted, the strategy's own exit block is used directly.
+    """
+    chosen = dict(s.defaults() if params is None else params)
+    # Callers that already hold the masks for these params pass them in, so the DSL is evaluated once.
+    if signals is None:
+        signals = dsl.signal(s.entry_node, ctx, chosen)
+        exit_signals = dsl.signal(s.exit_node, ctx, chosen) if s.exit_node is not None else None
+    policy = exit_policy or Exit.of(s.doc["exit"])
+    fills = _owner_pullback_fills(s, chosen, m, signals)
+    trades = simulate(m, signals, seg, policy, buy, sell, s.direction == "short", exit_signals,
+                      independent=independent, fired=fired, fills=fills)
+    return EntryExitEvaluation(signals, exit_signals, policy, trades)
+
+
 def _mask_key(x: np.ndarray | None) -> str | None:
     if x is None:
         return None
@@ -791,8 +889,8 @@ def evaluate_strategy(s: StrategyDef, li: LaneInputs, base_cache: dict[Any, Any]
     masks: dict[str, tuple[np.ndarray, np.ndarray | None]] = {}
     for params in combos:
         try:
-            mask = dsl.signal(s.entry_node, li.ctx, params)
-            xm = dsl.signal(s.exit_node, li.ctx, params) if s.exit_node is not None else None
+            evaluated = evaluate_entry_exit(s, li.ctx, m, segs["discovery"], li.buy, li.sell, params,
+                                            exit_policy=ex)
         except dsl.MissingData as exc:
             res.update(status="BLOCKED_MISSING_DATA", block_reason=str(exc), requires=exc.requirement)
             return res
@@ -800,12 +898,13 @@ def evaluate_strategy(s: StrategyDef, li: LaneInputs, base_cache: dict[Any, Any]
             res.update(status="BLOCKED_TIMEFRAME_SCOPE" if "intraday" in str(exc) else "INVALID_CONFIG",
                        block_reason=str(exc))
             return res
+        mask, xm = evaluated.signals, evaluated.exit_signals
         key = repr(sorted(params.items()))
         masks[key] = (mask, xm)
         if len(combos) == 1:
             best = (0.0, params, -1, None)
             break
-        tr = simulate(m, mask, segs["discovery"], ex, li.buy, li.sell, short, xm)
+        tr = evaluated.trades
         bmean = baseline(m, segs["discovery"], ex, li.buy, li.sell, short, base_cache, xmask=xm)
         sc = _score(tr, bmean, li.min_trades_opt)
         is_default = params == s.defaults()
@@ -815,16 +914,20 @@ def evaluate_strategy(s: StrategyDef, li: LaneInputs, base_cache: dict[Any, Any]
     params = best[1]
     mask, xm = masks[repr(sorted(params.items()))]
     if len(combos) == 1:  # discovery-segment diagnostics for single-configuration strategies
-        trd = simulate(m, mask, segs["discovery"], ex, li.buy, li.sell, short, xm)
+        trd = evaluate_entry_exit(s, li.ctx, m, segs["discovery"], li.buy, li.sell, params,
+                                  exit_policy=ex, signals=mask, exit_signals=xm).trades
         best = (0.0, params, len(trd), float(np.mean([x["net_return"] for x in trd])) if trd else None)
     vseg = segs["validation"]
-    tr = simulate(m, mask, vseg, ex, li.buy, li.sell, short, xm)
+    tr = evaluate_entry_exit(s, li.ctx, m, vseg, li.buy, li.sell, params, exit_policy=ex,
+                             signals=mask, exit_signals=xm).trades
     bmean = baseline(m, vseg, ex, li.buy, li.sell, short, base_cache, xmask=xm)
     met = metrics(tr, m, vseg, bmean)
     met["folds"] = fold_metrics(tr, vseg, li.folds, bmean)
     ledger = {"validation": [_compact(x) for x in tr]}
     if li.audit_discovery:
-        ledger["discovery"] = [_compact(x) for x in simulate(m, mask, segs["discovery"], ex, li.buy, li.sell, short, xm)]
+        discovery = evaluate_entry_exit(s, li.ctx, m, segs["discovery"], li.buy, li.sell, params,
+                                        exit_policy=ex, signals=mask, exit_signals=xm).trades
+        ledger["discovery"] = [_compact(x) for x in discovery]
     if len(tr) > 1:
         met["excess_sd"] = float(np.std(np.array([x["net_return"] for x in tr]) - (bmean or 0.0), ddof=1))
     signals = int((mask & ~m.no_signal).sum())
@@ -832,7 +935,7 @@ def evaluate_strategy(s: StrategyDef, li: LaneInputs, base_cache: dict[Any, Any]
                discovery_mean_net=best[3], met=met, segs=segs, exit=ex, signals=signals,
                regimes=regime_breakdown(tr, regimes) if regimes else {},
                exit_text=ex.text(s.doc["exit"].get("when"), short), seconds=round(time.perf_counter() - t0, 3),
-               baseline_mean_net=bmean, trades=ledger, _mask=mask, _xmask=xm)
+               baseline_mean_net=bmean, trades=ledger, _mask=mask, _xmask=xm, _strategy=s)
     return res
 
 
@@ -840,12 +943,17 @@ def final_read(res: Mapping[str, Any], li: LaneInputs, base_cache: dict[Any, Any
     m = li.market
     seg = res["segs"]["test"]
     short = res["direction"] == "short"
-    tr = simulate(m, res["_mask"], seg, res["exit"], li.buy, li.sell, short, res["_xmask"])
+    if res.get("_strategy") is not None:
+        tr = evaluate_entry_exit(res["_strategy"], li.ctx, m, seg, li.buy, li.sell, res["params"],
+                                 exit_policy=res["exit"], signals=res["_mask"], exit_signals=res["_xmask"]).trades
+    else:  # a result built before S09 carries only the masks
+        tr = simulate(m, res["_mask"], seg, res["exit"], li.buy, li.sell, short, res["_xmask"])
     bmean = baseline(m, seg, res["exit"], li.buy, li.sell, short, base_cache, xmask=res["_xmask"])
     met = metrics(tr, m, seg, bmean)
     met["_trades"] = tr
     return met
 
 
-__all__ = ["ENGINE_CONTRACT", "TRADE_FIELDS", "Exit", "LaneInputs", "baseline", "evaluate_strategy", "final_read",
-           "lane_regimes", "owner_pullback_fill", "pullback_level", "regime_breakdown", "segments", "simulate"]
+__all__ = ["ENGINE_CONTRACT", "TRADE_FIELDS", "EntryExitEvaluation", "Exit", "LaneInputs", "baseline",
+           "evaluate_entry_exit", "evaluate_strategy", "final_read", "lane_regimes", "owner_pullback_fill",
+           "pullback_level", "regime_breakdown", "segments", "simulate"]

@@ -28,17 +28,18 @@
 | S05 | 2026-11-29 | 30dd3b4 | One strategy state machine; Active-only live loading once from the real strategy home; parked excluded; 4 tests pass | Pass after 1 fix (live read a throwaway state folder, so nothing would load) |
 | S06 | 2026-11-29 | 37e5188 | Owner EMA13xEMA20 and EMA13xEMA200 entries (near cross next open; far cross limit at previous EMA13); owner pullback last-swing stop; 5 tests pass; old vs new simulate identical on 16 fixture cases | Pass after 2 fixes (far-cross fill is the owner's limit at previous EMA13; stop is the owner pullback last-swing; EMA200 milestone entry added; research simulate semantics restored) |
 | S07 | 2026-11-29 | 72f79a9 | Owner exits (EMA200-ahead target, EMA20-close exit, pullback stop) and short cut-off/square-off settings; owner/ema13x20.json with 4 Draft strategies; 6 tests pass; old vs new simulate identical | Pass (no fixes; defaults reproduce the old 14:45/15:15 behaviour exactly) |
-| S08 | 2026-11-29 | this commit | Fidelity review (caught, missed, extra, skipped-correctly, unreviewed) with candle values; all four owner strategies; far-cross entry via owner limit fill; reviewed_windows.csv format defined; 4 tests pass | Pass after 1 fix (milestone strategies and crosses included; blank owner rows skipped) |
+| S08 | 2026-11-29 | 766aae9 | Fidelity review (caught, missed, extra, skipped-correctly, unreviewed) with candle values; all four owner strategies; far-cross entry via owner limit fill; reviewed_windows.csv format defined; 4 tests pass | Pass after 1 fix (milestone strategies and crosses included; blank owner rows skipped) |
+| S09 | 2026-11-29 | this commit | One entry/exit evaluator (evaluate_entry_exit) used by evaluate_strategy and final_read; owner far-cross limit fill wired for ema_pullback_entry; 3 tests pass; old vs new identical on 50 library strategies and 16 engine cases | Pass after 1 Claude fix (kept engine contract v5 so cached research stays valid; DSL masks evaluated once, not per segment; final_read falls back for pre-S09 results) |
 
 ## Next session
 
-S09
+S10
 
 ## Open issues
 
 - Do not restart the live lab until S07 marks the EMA13x20 rules Active: after S05 live loads only Active strategies and none are Active yet.
 - Spec says live evaluates Shadow as well as Active; S05 loads Active only because the current notifier would push Shadow alerts. Shadow evaluation without push must arrive with the notifier work.
-- Library backtests of the owner far-cross entry still fill at the next open after the touch candle; the owner limit fill (strategy_engine.owner_pullback_fill) is not yet wired into library evaluation. Live alerts are unaffected (the alert fires on the touch candle). S08 fidelity must use the limit fill.
+- Pre-existing, not from the rebuild: tests/test_m57_remediation.py::test_false_gp_advantage_is_gone_and_planted_edge_found fails on 766aae9 as well (GP search no longer selects the planted falling(close, 3) edge).
 
 ## Owner command results
 
