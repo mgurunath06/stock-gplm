@@ -31,17 +31,19 @@
 | S08 | 2026-11-29 | 766aae9 | Fidelity review (caught, missed, extra, skipped-correctly, unreviewed) with candle values; all four owner strategies; far-cross entry via owner limit fill; reviewed_windows.csv format defined; 4 tests pass | Pass after 1 fix (milestone strategies and crosses included; blank owner rows skipped) |
 | S09 | 2026-11-29 | 654c025 | One entry/exit evaluator (evaluate_entry_exit) used by evaluate_strategy and final_read; owner far-cross limit fill wired for ema_pullback_entry; 3 tests pass; old vs new identical on 50 library strategies and 16 engine cases | Pass after 1 Claude fix (kept engine contract v5 so cached research stays valid; DSL masks evaluated once, not per segment; final_read falls back for pre-S09 results) |
 | S10 | 2026-11-29 | 02b604f, 1be185d | Live and stored-candle paths use the shared evaluator; entry_levels shared by backtest and live; alerts go PENDING_ENTRY -> OPEN -> exit with stop/target; old live stop/target maths removed; 10 tests pass; research results unchanged | Pass after 1 Codex fix + 1 Claude fix (alerts were created only after a trade finished and had no stop/target; Lab strategy_home optional and plain strategy dicts adapted, restoring 7 older live tests broken since S05) |
-| S11 | 2026-11-29 | this commit | trace.py records strategy id, version, sha, bar and every sub-condition (incl. owner pullback state); traces on alerts and current stored rows; GET /api/why returns the first failing condition in plain words; 2 tests pass | Pass after 1 Claude fix (each sub-expression evaluated once per trace; historical stored rows not traced, to keep the watchlist scan fast) |
+| S11 | 2026-11-29 | 336ed88 | trace.py records strategy id, version, sha, bar and every sub-condition (incl. owner pullback state); traces on alerts and current stored rows; GET /api/why returns the first failing condition in plain words; 2 tests pass | Pass after 1 Claude fix (each sub-expression evaluated once per trace; historical stored rows not traced, to keep the watchlist scan fast) |
+| S12 | 2026-11-29 | this commit | parity.py: pure live-vs-replay comparison (entry, stop, target, exit) through the shared evaluator; report var/reports/parity/<date>.json with ok/mismatch banner; refuses today before 15:35 IST using the NSE calendar; 4 tests pass | Pass (no fixes; long strategies only, matching live today — see open issue) |
 
 ## Next session
 
-S12
+S13
 
 ## Open issues
 
 - Do not restart the live lab until the owner promotes the owner-ema13x20 strategies to Active: live loads only Active strategies and none are Active yet.
 - Spec says live evaluates Shadow as well as Active; S05 loads Active only because the current notifier would push Shadow alerts. Shadow evaluation without push must arrive with the notifier work.
 - Pre-existing, not from the rebuild: tests/test_m57_remediation.py::test_false_gp_advantage_is_gone_and_planted_edge_found fails on 766aae9 as well (GP search no longer selects the planted falling(close, 3) edge).
+- Live treats short strategies only as "bearish" context and never alerts them, so S12 parity compares longs only. SPECS requires authentic shorts to alert like any signal: fix in S14 (with the live short cut-off) and extend parity to shorts then.
 
 ## Owner command results
 
