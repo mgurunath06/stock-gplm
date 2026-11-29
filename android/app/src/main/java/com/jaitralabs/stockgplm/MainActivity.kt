@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
     private var deepLinkSymbol by mutableStateOf<String?>(null)
     private var notificationAction by mutableStateOf<NotificationActionRequest?>(null)
     private var openHealth by mutableStateOf(false)
+    private var openHistory by mutableStateOf<HistoryTab?>(null)
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -98,6 +99,7 @@ class MainActivity : ComponentActivity() {
         deepLinkSymbol = intent.stockSymbol()
         notificationAction = intent.notificationAction()
         openHealth = intent?.data?.let { it.scheme == "stockgplm" && it.host == "health" } == true
+        openHistory = intent.historyTab()
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -119,6 +121,7 @@ class MainActivity : ComponentActivity() {
                         pairedPc = pcStore.api().orEmpty(),
                         initialStockSymbol = deepLinkSymbol,
                         initiallyOpenHealth = openHealth,
+                        initiallyOpenHistory = openHistory,
                         onRequestConfirmation = { notificationAction = it },
                     ) {
                         NtfySubscriber.stop(this)
@@ -156,6 +159,7 @@ class MainActivity : ComponentActivity() {
         deepLinkSymbol = intent.stockSymbol()
         notificationAction = intent.notificationAction()
         openHealth = intent.data?.let { it.scheme == "stockgplm" && it.host == "health" } == true
+        openHistory = intent.historyTab()
     }
 
     private fun Intent?.stockSymbol(): String? = this?.data
@@ -163,6 +167,10 @@ class MainActivity : ComponentActivity() {
         ?.lastPathSegment
         ?.takeIf(String::isNotBlank)
         ?.uppercase()
+
+    private fun Intent?.historyTab(): HistoryTab? = this?.data
+        ?.takeIf { it.scheme == "stockgplm" && it.host == "alerts" }
+        ?.let { if (it.getQueryParameter("tab") == "journal") HistoryTab.JOURNAL else HistoryTab.ALERTS }
 
     private fun Intent?.notificationAction(): NotificationActionRequest? {
         val uri = this?.data?.takeIf { it.scheme == "stockgplm" && it.host == "action" } ?: return null
@@ -281,12 +289,14 @@ private fun AppShell(
     pairedPc: String,
     initialStockSymbol: String?,
     initiallyOpenHealth: Boolean,
+    initiallyOpenHistory: HistoryTab?,
     onRequestConfirmation: (NotificationActionRequest) -> Unit,
     onUnpair: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = remember(context) { StockGplmRuntime.repository(context) }
     val strategyController = remember(context) { StockGplmRuntime.strategyController(context) }
+    val journalController = remember(context) { StockGplmRuntime.journalController(context) }
     var selectedIndex by remember {
         mutableIntStateOf(
             when {
@@ -297,11 +307,18 @@ private fun AppShell(
         )
     }
     var stockRoute by remember { mutableStateOf(initialStockSymbol?.let { "stock/$it" }) }
+    var historyRoute by remember { mutableStateOf(initiallyOpenHistory) }
     val tabs = AppTab.entries
     LaunchedEffect(initialStockSymbol) {
         if (initialStockSymbol != null) {
             stockRoute = "stock/$initialStockSymbol"
             selectedIndex = AppTab.Stocks.ordinal
+        }
+    }
+    LaunchedEffect(initiallyOpenHistory) {
+        if (initiallyOpenHistory != null) {
+            historyRoute = initiallyOpenHistory
+            selectedIndex = AppTab.Today.ordinal
         }
     }
     Scaffold(
@@ -315,6 +332,7 @@ private fun AppShell(
                         onClick = {
                             selectedIndex = index
                             if (tab != AppTab.Stocks) stockRoute = null
+                            historyRoute = null
                         },
                         icon = { Text(tab.label.take(1)) },
                         label = { Text(tab.label) },
@@ -333,6 +351,19 @@ private fun AppShell(
         when (tabs[selectedIndex]) {
             AppTab.Today -> if (repository == null) {
                 PlaceholderScreen("Today data unavailable", Modifier.padding(padding))
+            } else if (historyRoute != null && journalController != null) {
+                AlertsJournalScreen(
+                    repository = repository,
+                    controller = journalController,
+                    initialTab = requireNotNull(historyRoute),
+                    onBack = { historyRoute = null },
+                    onOpenStock = { symbol ->
+                        historyRoute = null
+                        stockRoute = "stock/$symbol"
+                        selectedIndex = AppTab.Stocks.ordinal
+                    },
+                    modifier = Modifier.padding(padding),
+                )
             } else {
                 TodayScreen(
                     repository = repository,
@@ -341,6 +372,8 @@ private fun AppShell(
                         stockRoute = "stock/$symbol"
                         selectedIndex = AppTab.Stocks.ordinal
                     },
+                    onOpenAlerts = { historyRoute = HistoryTab.ALERTS },
+                    onOpenJournal = { historyRoute = HistoryTab.JOURNAL },
                     modifier = Modifier.padding(padding),
                 )
             }

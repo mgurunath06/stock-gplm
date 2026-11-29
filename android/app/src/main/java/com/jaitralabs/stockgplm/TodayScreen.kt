@@ -28,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,6 +55,8 @@ fun TodayScreen(
     repository: StockRepository,
     onOpenHealth: () -> Unit,
     onOpenStock: (String) -> Unit,
+    onOpenAlerts: () -> Unit,
+    onOpenJournal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val reducer = remember { TodayViewModel() }
@@ -171,6 +174,21 @@ fun TodayScreen(
             ) {
                 val current = state.watchlists.firstOrNull { it.key == filters.watchlist }?.label ?: "Nifty 200"
                 Text("Watchlist · $current")
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f).sizeIn(minHeight = 44.dp),
+                    onClick = onOpenAlerts,
+                ) { Text("Alerts history") }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f).sizeIn(minHeight = 44.dp),
+                    onClick = onOpenJournal,
+                ) { Text("Trade journal") }
             }
         }
         item { IndexCards(state.indices) }

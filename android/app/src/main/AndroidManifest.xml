@@ -35,6 +35,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="stockgplm" android:host="action" />
                 <data android:scheme="stockgplm" android:host="health" />
+                <data android:scheme="stockgplm" android:host="alerts" />
             </intent-filter>
         </activity>
         <service

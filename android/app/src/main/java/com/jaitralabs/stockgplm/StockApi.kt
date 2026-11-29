@@ -34,6 +34,19 @@ interface StockApi {
         @Query("state") state: String? = null,
     ): Response<JsonElement>
 
+    @GET("api/v1/alerts")
+    suspend fun alerts(
+        @Query("kind") kind: String? = null,
+        @Query("strategy") strategy: String? = null,
+        @Query("symbol") symbol: String? = null,
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null,
+        @Query("cursor") cursor: String? = null,
+    ): Response<JsonElement>
+
+    @GET("api/v1/journal")
+    suspend fun journal(): Response<JsonElement>
+
     @GET("api/v1/universe")
     suspend fun universe(): Response<JsonElement>
 
@@ -99,6 +112,8 @@ data class ApiPayload(
 interface ReadApi {
     suspend fun today(): ApiPayload
     suspend fun signals(): ApiPayload
+    suspend fun alerts(filters: AlertFilters, cursor: String?): ApiPayload = error("Alerts are not supported")
+    suspend fun journal(): ApiPayload = error("Journal is not supported")
     suspend fun universe(): ApiPayload = error("Universe is not supported")
     suspend fun strategies(): ApiPayload
     suspend fun stock(symbol: String): ApiPayload
@@ -112,6 +127,15 @@ interface ReadApi {
 class RetrofitReadApi(private val service: StockApi) : ReadApi {
     override suspend fun today(): ApiPayload = service.today().payload()
     override suspend fun signals(): ApiPayload = service.signals().payload()
+    override suspend fun alerts(filters: AlertFilters, cursor: String?): ApiPayload = service.alerts(
+        filters.kind?.wireValue,
+        filters.strategy.ifBlank { null },
+        filters.symbol.ifBlank { null },
+        filters.from.ifBlank { null },
+        filters.to.ifBlank { null },
+        cursor,
+    ).payload()
+    override suspend fun journal(): ApiPayload = service.journal().payload()
     override suspend fun universe(): ApiPayload = service.universe().payload()
     override suspend fun strategies(): ApiPayload = service.strategies().payload()
     override suspend fun stock(symbol: String): ApiPayload = service.stock(symbol).payload()

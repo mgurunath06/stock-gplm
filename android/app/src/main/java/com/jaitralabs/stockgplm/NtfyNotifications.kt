@@ -109,7 +109,8 @@ class NtfyNotificationDispatcher(private val context: Context) {
         if (signal != null && PhoneSnoozeStore(context).isSnoozed(symbol, strategyId)) return
         val actions = NotificationActionMapper.actions(message)
         val destination = when {
-            signal != null -> StockDeepLink.build(symbol)
+            signal != null -> Uri.Builder().scheme("stockgplm").authority("alerts")
+                .appendQueryParameter("symbol", symbol).build().toString()
             PhoneNotificationAction.OPEN_HEALTH in actions -> "stockgplm://health"
             else -> message.click
         }

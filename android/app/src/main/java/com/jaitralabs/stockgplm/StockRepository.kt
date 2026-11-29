@@ -25,6 +25,12 @@ class StockRepository(
 ) {
     fun today(): Flow<RepositoryState> = load(CacheRequest(CacheKind.TODAY), api::today)
     fun signals(): Flow<RepositoryState> = load(CacheRequest(CacheKind.SIGNALS), api::signals)
+    fun alerts(filters: AlertFilters = AlertFilters(), cursor: String? = null): Flow<RepositoryState> {
+        val key = "alerts|${filters.cacheKey()}|${cursor.orEmpty()}"
+        return load(CacheRequest(CacheKind.STOCK, key)) { api.alerts(filters, cursor) }
+    }
+    fun journal(): Flow<RepositoryState> =
+        load(CacheRequest(CacheKind.STOCK, "journal"), api::journal)
     fun universe(): Flow<RepositoryState> = load(CacheRequest(CacheKind.STOCK, "universe"), api::universe)
     fun strategies(): Flow<RepositoryState> = load(CacheRequest(CacheKind.STRATEGIES), api::strategies)
     fun stock(symbol: String): Flow<RepositoryState> =

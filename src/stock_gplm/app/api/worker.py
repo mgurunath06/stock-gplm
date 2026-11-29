@@ -30,8 +30,14 @@ class ApiWorker:
             if event.kind == "note":
                 note = event.payload.get("payload")
                 if isinstance(note, Mapping) and self._publishable(note, event.payload):
-                    if self.notifier.publish(_phone_note(note, event.payload, event.seq)):
+                    phone_note = _phone_note(note, event.payload, event.seq)
+                    if self.notifier.publish(phone_note):
                         published += 1
+                        self.event_log.append_note(
+                            f"phone-push|{event.seq}",
+                            {"record_type": "phone_push", "source_seq": event.seq,
+                             "notification": phone_note},
+                        )
             self.cursor = event.seq
         if events:
             self._write_cursor()

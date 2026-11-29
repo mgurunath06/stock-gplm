@@ -42,6 +42,7 @@ _DRIFT_APPROVAL_PATH = re.compile(r"^/api/v1/drift/([^/]+)/([^/]+)/approve-recov
 _DRIFT_DECISION_PATH = re.compile(r"^/api/v1/drift/([^/]+)/(resume|keep-paused)$")
 _PROCESS_ACTION_PATH = re.compile(r"^/api/v1/processes/([^/]+)/(restart|stop|start)$")
 _RECOMMENDATION_APPLY_PATH = re.compile(r"^/api/v1/recommendations/([^/]+)/apply$")
+_JOURNAL_NOTE_PATH = re.compile(r"^/api/v1/journal/([^/]+)/note$")
 _CONFIRM_PATH = re.compile(r"^/api/v1/confirmations/([^/]+)/confirm$")
 _DEVICE_REVOKE_PATH = re.compile(r"^/api/v1/devices/([^/]+)/revoke$")
 _CONFIRM_TTL = timedelta(minutes=2)
@@ -150,6 +151,10 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return today(context, query)
     if path == "/api/v1/signals":
         return signals(context, query)
+    if path == "/api/v1/alerts":
+        return alerts(context, query)
+    if path == "/api/v1/journal":
+        return journal(context)
     match = _STOCK_BARS_PATH.fullmatch(path)
     if match:
         return stock_bars(context, match.group(1), query)
@@ -352,6 +357,241 @@ def signals(context: ApiContext, query: Mapping[str, str]) -> Response:
             continue
         rows.append(row)
     return _json(200, {"date": day, "signals": rows})
+
+
+def alerts(context: ApiContext, query: Mapping[str, str]) -> Response:
+    """Return pushed phone alerts plus Shadow fires, newest first and cursor paged."""
+
+    try:
+        cursor = int(query["cursor"]) if query.get("cursor") else None
+        limit = min(100, max(1, int(query.get("limit", "50"))))
+    except ValueError:
+        return _json(400, {"error": "cursor and limit must be integers"})
+    rows = _alert_history(context.event_log.tail(0))
+    if cursor is not None:
+        rows = [row for row in rows if int(row["seq"]) < cursor]
+    rows = [row for row in rows if _alert_filter(row, query)]
+    page = rows[:limit]
+    has_more = len(rows) > limit
+    return _json(200, {
+        "alerts": page,
+        "next_cursor": str(page[-1]["seq"]) if page and has_more else None,
+        "has_more": has_more,
+    })
+
+
+def journal(context: ApiContext) -> Response:
+    """Return only owner-Taken trades, enriched with paper outcomes and latest notes."""
+
+    events = context.event_log.tail(0)
+    signals_by_key = _signal_details(events)
+    outcomes = _outcomes_by_key(events)
+    notes: dict[str, tuple[int, str]] = {}
+    taken: dict[str, Event] = {}
+    for event in events:
+        payload = _inner(event)
+        if event.kind != "note" or not isinstance(payload, Mapping):
+            continue
+        record_type = str(payload.get("record_type", ""))
+        signal_key = str(payload.get("signal_key", ""))
+        if record_type == "owner_signal_journal" and str(payload.get("action", "")).casefold() == "took":
+            taken.setdefault(signal_key, event)
+            if str(payload.get("note", "")):
+                notes[signal_key] = (event.seq, str(payload["note"]))
+        elif record_type == "owner_journal_note" and signal_key:
+            if event.seq >= notes.get(signal_key, (0, ""))[0]:
+                notes[signal_key] = (event.seq, str(payload.get("note", "")))
+    rows: list[dict[str, Any]] = []
+    for signal_key, decision in taken.items():
+        source = signals_by_key.get(signal_key, {})
+        outcome = outcomes.get(signal_key)
+        entry_time = str((outcome or {}).get("entry_time", source.get("bar_time", decision.created_at)))
+        exit_time = (outcome or {}).get("exit_time")
+        rows.append({
+            "signal_id": signal_key,
+            "taken_at": decision.created_at,
+            "symbol": _symbol(source),
+            "side": _side_name(source.get("direction", source.get("side", ""))),
+            "strategy": str(source.get("strategy", source.get("strategy_id", ""))),
+            "timeframe": str(source.get("timeframe", source.get("tf", ""))),
+            "entry_time": entry_time,
+            "entry": (outcome or {}).get("entry_price", source.get("entry")),
+            "exit_time": exit_time,
+            "exit": (outcome or {}).get("exit_price"),
+            "exit_reason": (outcome or {}).get("exit_reason"),
+            "net_r": (outcome or {}).get("r_multiple"),
+            "holding_seconds": _holding_seconds(entry_time, exit_time),
+            "note": notes.get(signal_key, (0, ""))[1],
+        })
+    rows.sort(key=lambda row: str(row.get("entry_time", "")), reverse=True)
+    return _json(200, {"journal": rows, "weekly_summary": _weekly_summary(rows, _now(context))})
+
+
+def _alert_history(events: Iterable[Event]) -> list[dict[str, Any]]:
+    event_rows = list(events)
+    details = _signal_details(event_rows)
+    outcomes = _outcomes_by_key(event_rows)
+    pushed_sources: dict[int, tuple[int, Mapping[str, Any]]] = {}
+    fallback_notes: list[Event] = []
+    for event in event_rows:
+        payload = _inner(event)
+        if event.kind != "note" or not isinstance(payload, Mapping):
+            continue
+        if payload.get("record_type") == "phone_push" and isinstance(payload.get("notification"), Mapping):
+            pushed_sources[int(payload.get("source_seq", 0))] = (event.seq, payload["notification"])
+        elif _looks_like_pushed_signal(payload):
+            fallback_notes.append(event)
+
+    rows: dict[str, dict[str, Any]] = {}
+    for event in event_rows:
+        payload = _inner(event)
+        if event.kind != "alert" or not isinstance(payload, Mapping):
+            continue
+        key = str(payload.get("key", event.payload.get("key", "")))
+        shadow = str(payload.get("strategy_state", "")).casefold() == "shadow"
+        matching_note = next((note for note in fallback_notes
+                              if str((_inner(note) or {}).get("key", note.payload.get("key", ""))) == key), None)
+        marker = pushed_sources.get(matching_note.seq) if matching_note is not None else None
+        if not shadow and matching_note is None:
+            continue
+        display_seq = marker[0] if marker is not None else event.seq
+        rows[key] = _alert_row(display_seq, key, payload, outcomes.get(key), shadow=shadow, pushed=not shadow)
+
+    # Drift and system notifications have no engine alert record. Only durable phone_push markers prove delivery.
+    for _source_seq, (marker_seq, notification) in pushed_sources.items():
+        kind = _notification_kind(notification)
+        if kind == "signal":
+            continue
+        key = str(notification.get("key", notification.get("decision_id", f"push-{marker_seq}")))
+        rows.setdefault(key, _alert_row(marker_seq, key, notification, None, shadow=False, pushed=True, kind=kind))
+    return sorted(rows.values(), key=lambda row: int(row["seq"]), reverse=True)
+
+
+def _alert_row(
+    seq: int,
+    key: str,
+    payload: Mapping[str, Any],
+    outcome: Mapping[str, Any] | None,
+    *,
+    shadow: bool,
+    pushed: bool,
+    kind: str = "signal",
+) -> dict[str, Any]:
+    raw_reason = str((outcome or {}).get("exit_reason", ""))
+    return {
+        "seq": seq,
+        "id": key,
+        "kind": kind,
+        "time": str(payload.get("bar_time", payload.get("time", payload.get("created", "")))),
+        "symbol": _symbol(payload),
+        "side": _side_name(payload.get("direction", payload.get("side", ""))),
+        "strategy": str(payload.get("strategy", payload.get("strategy_id", ""))),
+        "timeframe": str(payload.get("timeframe", payload.get("tf", ""))),
+        "entry": payload.get("entry", payload.get("reference_entry")),
+        "stop": payload.get("stop"),
+        "target": payload.get("target"),
+        "shadow": shadow,
+        "pushed": pushed,
+        "outcome": _outcome_name(raw_reason) if outcome is not None else None,
+        "net_r": (outcome or {}).get("r_multiple"),
+    }
+
+
+def _signal_details(events: Iterable[Event]) -> dict[str, dict[str, Any]]:
+    answer: dict[str, dict[str, Any]] = {}
+    for event in events:
+        payload = _inner(event)
+        if event.kind == "alert" and isinstance(payload, Mapping):
+            key = str(payload.get("key", event.payload.get("key", "")))
+            answer[key] = dict(payload)
+        elif event.kind == "signal":
+            row = _signal(event)
+            key = "|".join(str(row.get(name, "")) for name in (
+                "strategy", "version", "symbol", "timeframe", "bar_time"
+            ))
+            answer.setdefault(key, row)
+    return answer
+
+
+def _outcomes_by_key(events: Iterable[Event]) -> dict[str, Mapping[str, Any]]:
+    return {
+        str(event.payload.get("key", "")): payload
+        for event in events
+        if event.kind == "outcome" and isinstance((payload := _inner(event)), Mapping)
+    }
+
+
+def _looks_like_pushed_signal(payload: Mapping[str, Any]) -> bool:
+    raw_states = payload.get("strategy_states", payload.get("strategy_state", ()))
+    if isinstance(raw_states, str):
+        states = {raw_states}
+    else:
+        try:
+            states = {str(item.get("state") if isinstance(item, Mapping) else item) for item in raw_states}
+        except TypeError:
+            states = set()
+    return (_notification_kind(payload) == "signal" and "Active" in states
+            and not bool(payload.get("catch_up", False)))
+
+
+def _notification_kind(payload: Mapping[str, Any]) -> str:
+    kind = str(payload.get("kind", "system")).casefold().replace("-", "_")
+    if kind in {"setup", "signal"}:
+        return "signal"
+    return "drift" if kind.startswith("drift") else "system"
+
+
+def _alert_filter(row: Mapping[str, Any], query: Mapping[str, str]) -> bool:
+    if not _matches(row, query, {"kind": "kind", "strategy": "strategy", "symbol": "symbol"}):
+        return False
+    day = str(row.get("time", ""))[:10]
+    return (not query.get("from") or day >= query["from"]) and (not query.get("to") or day <= query["to"])
+
+
+def _outcome_name(value: str) -> str:
+    normalized = value.casefold().replace("-", "_")
+    if normalized.startswith("target"):
+        return "target"
+    if "stop" in normalized:
+        return "stop"
+    return "time_exit"
+
+
+def _holding_seconds(entry: str, exit_value: Any) -> int | None:
+    if not entry or not exit_value:
+        return None
+    try:
+        return max(0, int((_parse_time(str(exit_value)) - _parse_time(entry)).total_seconds()))
+    except (TypeError, ValueError):
+        return None
+
+
+def _weekly_summary(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str, Any]:
+    local_day = now.astimezone(IST).date()
+    week_start = local_day - timedelta(days=local_day.weekday())
+    week_end = week_start + timedelta(days=7)
+    closed = [row for row in rows if week_start.isoformat() <= str(row.get("exit_time", ""))[:10] < week_end.isoformat()
+              and row.get("net_r") is not None]
+    values = [float(row["net_r"]) for row in closed]
+    return {
+        "week_start": week_start.isoformat(),
+        "trades": len(values),
+        "wins": sum(value > 0 for value in values),
+        "win_rate": None if not values else round(sum(value > 0 for value in values) / len(values), 8),
+        "average_net_r": None if not values else round(sum(values) / len(values), 8),
+        "best_net_r": max(values) if values else None,
+        "worst_net_r": min(values) if values else None,
+    }
+
+
+def _is_taken(events: Iterable[Event], signal_key: str) -> bool:
+    return any(
+        event.kind == "note" and isinstance((payload := _inner(event)), Mapping)
+        and payload.get("record_type") == "owner_signal_journal"
+        and str(payload.get("signal_key", "")) == signal_key
+        and str(payload.get("action", "")).casefold() == "took"
+        for event in events
+    )
 
 
 def stock(context: ApiContext, raw_symbol: str) -> Response:
@@ -944,6 +1184,23 @@ def _handle_write(
                     args = {"strategy_id": item.strategy_id, "version": item.version,
                             "badge": item.badge, "target_state": item.target_state,
                             "reasons": list(item.reasons), "owner_reason": owner_reason}
+            match = _JOURNAL_NOTE_PATH.fullmatch(path)
+            if match:
+                note = body.get("note")
+                if not isinstance(note, str):
+                    response = _json(400, {"error": "note must be a string"})
+                    action = None
+                elif len(note) > 2_000:
+                    response = _json(400, {"error": "note must be at most 2000 characters"})
+                    action = None
+                else:
+                    signal_key = unquote(match.group(1))
+                    if not _is_taken(context.event_log.tail(0), signal_key):
+                        response = _json(404, {"error": "taken_trade_not_found"})
+                        action = None
+                    else:
+                        action = "journal_note"
+                        args = {"signal_key": signal_key, "note": note.strip()}
             match = _DEVICE_REVOKE_PATH.fullmatch(path)
             if match:
                 token_id = unquote(match.group(1))
@@ -963,7 +1220,7 @@ def _handle_write(
             if action is None:
                 read_only = path in {"/api/v1/health", "/api/v1/signals", "/api/v1/processes",
                                      "/api/v1/why", "/api/v1/events", "/api/v1/recommendations",
-                                     "/api/v1/universe"} \
+                                     "/api/v1/universe", "/api/v1/alerts", "/api/v1/journal"} \
                     or bool(_STOCK_PATH.fullmatch(path)) \
                     or bool(_STRATEGY_PATH.fullmatch(path))
                 if (not _RECOMMENDATION_APPLY_PATH.fullmatch(path)
@@ -971,6 +1228,7 @@ def _handle_write(
                         and not _STRATEGY_ALERTS_PATH.fullmatch(path)
                         and not _DRIFT_DECISION_PATH.fullmatch(path)
                         and not _PROCESS_ACTION_PATH.fullmatch(path)
+                        and not _JOURNAL_NOTE_PATH.fullmatch(path)
                         and not _DEVICE_REVOKE_PATH.fullmatch(path)):
                     response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
                                 else _json(404, {"error": "not_found"}))
@@ -1103,6 +1361,18 @@ def _execute_confirmation(context: ApiContext, action: str, args: Mapping[str, A
                 {"note": str(args.get("note", ""))},
                 "confirmed-owner",
             )
+        if action == "journal_note":
+            signal_key = str(args["signal_key"])
+            if not _is_taken(context.event_log.tail(0), signal_key):
+                return _json(404, {"ok": False, "error": "taken_trade_not_found"})
+            context.event_log.append_note(
+                f"journal-note|{signal_key}|{secrets.token_urlsafe(8)}",
+                {"record_type": "owner_journal_note", "signal_key": signal_key,
+                 "note": str(args.get("note", "")), "actor": "owner",
+                 "created": _iso(_now(context))},
+            )
+            return _json(200, {"ok": True, "signal_id": signal_key,
+                               "note": str(args.get("note", ""))})
         if action == "drift_decision":
             decision = str(args.get("decision", ""))
             decision_id = str(args.get("decision_id", ""))
