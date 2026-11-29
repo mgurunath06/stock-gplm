@@ -1409,6 +1409,13 @@ def build_parser() -> argparse.ArgumentParser:
     def device(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--device", choices=["auto", "cpu", "gpu"], default="auto")
 
+    from .gate import cmd_gate
+
+    gate = add("gate", cmd_gate, "run or resume the campaign-wide Backtested gate for one strategy batch")
+    gate.add_argument("--batch", required=True, help="library batch name (for example owner/chartink) or JSON path")
+    gate.add_argument("--run-date", help="inclusive test-window end date YYYY-MM-DD (default today)")
+    gate.add_argument("--limit", type=int, help="finish at most N new units in this invocation")
+    gate.add_argument("--samples", type=int, default=1_000, help="random-entry null samples (default 1000)")
     add("doctor", cmd_doctor, "check the environment, data, database and GPU")
     g = add("gpu-test", cmd_gpu_test, "run real GPU workloads and compare with the CPU")
     g.add_argument("--require-gpu", action="store_true", help="exit 2 unless CUDA executed and matched")

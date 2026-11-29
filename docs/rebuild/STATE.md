@@ -57,11 +57,12 @@
 | S30a | 2026-11-29 | ad3f7b1 | OpenClaw control: gplm agent <tool> runs one S30 MCP tool with plain-text output (no approve tool); stock-gplm OpenClaw skill limited to that command; install.ps1 copies the skill only, never edits openclaw.json; README; tests pass | Pass after 2 Claude fixes (Codex could not run its tests; gplm is not on PATH here, so the installer points the skill at windows\gplm.cmd) |
 | S31 | 2026-11-29 | 013f02b | Strategy store: create/edit write immutable versions to the writable home (shipped library untouched); an edit is a new Draft while the running version keeps running; look-ahead (negative lag, forward functions) and missing exits rejected with the field named; API create/edit audited and idempotent; 4 tests pass | Pass after 1 Claude fix (history_of now lists the new immutable versions; S05 test updated to the S31 rule that edits do not replace the running version) |
 | S32 | 2026-11-29 | 7d7bcf2 | 156 passed | Accepted |
-| S33 | 2026-11-29 | this commit | 162 passed | Accepted (no fix needed) |
+| S33 | 2026-11-29 | 136f260 | 162 passed | Accepted (no fix needed) |
+| S34 | 2026-11-29 | this commit | 165 passed | Accepted (fix: failed units are retried on rerun) |
 
 ## Next session
 
-S34
+S35
 
 ## Open issues
 
