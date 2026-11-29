@@ -42,6 +42,7 @@ from . import notify as NT
 from . import strategy_dsl as dsl
 from .strategy_engine import EntryExitEvaluation, evaluate_entry_exit, exit_for
 from .strategy_library import StrategyLibrary
+from .trace import build_trace
 from ..m54.backtest import LaneMarket
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -812,10 +813,12 @@ class Lab:
                 if s["dir"] == "short":
                     bearish += int(current)
                     if rising:
+                        decision_trace = build_trace(s["definition"], ctx, len(f) - 1, str(last))
                         bear_rising += 1
                         self.bear_events.append({"symbol": sym, "tf": tf, "bar": last, "strategy": s["id"],
                                                  "name": s["name"], "close": round(close, 2), "catch_up": catch_up,
-                                                 "created": now_ist().strftime("%H:%M:%S")})
+                                                 "created": now_ist().strftime("%H:%M:%S"),
+                                                 "trace": decision_trace})
                         self.log("BEARISH", self.bear_events[-1])
                     continue
                 firing += int(current)
@@ -836,6 +839,7 @@ class Lab:
                     entry = trade.get("entry_price")
                     reference_entry = float(trade.get("reference_entry", f["close"].iloc[signal_i]))
                     if alert is None:
+                        decision_trace = build_trace(s["definition"], ctx, signal_i, bar_label)
                         self.add_alert({"symbol": sym, "tf": tf, "strategy": s["id"], "name": s["name"],
                                         "bar": bar_label, "entry": round(float(entry), 2) if entry is not None else None,
                                         "reference_entry": round(reference_entry, 2),
@@ -844,7 +848,7 @@ class Lab:
                                         "max_hold_min": s["max_hold"] * k, "atr": None,
                                         "state": "PENDING_ENTRY" if pending else "OPEN",
                                         "levels_reference": pending,
-                                        "catch_up": catch_up, "mode": "PAPER/TEST"})
+                                        "catch_up": catch_up, "mode": "PAPER/TEST", "trace": decision_trace})
                         alert = self.alerts[-1]
                         if not pending:
                             added.append(alert)
@@ -1352,6 +1356,8 @@ class Lab:
                             "stop": stop, "target": target, "status": status,
                             "current": current, "actionable": actionable, "evidence": s.get("evidence") or {},
                             "reason": s.get("reason", s["name"]), "rule": s.get("rule", ""),
+                            # traces only for current rows: historical rows are many and only show history
+                            "trace": build_trace(s["definition"], ctx, i, label) if current else None,
                         })
             self.data_load.update(done=position, elapsed_s=round(time.monotonic() - phase_started, 1))
             # Partial results make the signal table useful while the remainder of the watchlist is evaluated.
@@ -1716,6 +1722,35 @@ def visitors_summary() -> dict[str, Any]:
                        "failed": sum(v["failed"] for v in out)}}
 
 
+def why_response(lab: Lab, query: dict[str, Any]) -> dict[str, Any]:
+    """Handle one why query without HTTP; all selected frames contain completed candles only."""
+    def one(name: str) -> str:
+        value = query.get(name, "")
+        return str(value[0] if isinstance(value, list) and value else value).strip()
+
+    symbol, tf, strategy_id, wanted_bar = one("symbol").upper().removesuffix("-EQ"), one("tf"), one("strategy"), one("bar")
+    if not symbol or tf not in SIGNAL_TFS or not strategy_id:
+        return {"ok": False, "error": "symbol, supported tf, and strategy are required"}
+    strategy = next((item for item in lab.strats if item["id"] == strategy_id), None)
+    if strategy is None or tf not in strategy["tfs"] or not strategy["apply"](symbol, tf):
+        return {"ok": False, "error": "strategy is not deployed for this symbol and timeframe"}
+    frame = lab._stored_frame(symbol, tf, live=True)
+    if frame.empty:
+        return {"ok": False, "error": "no completed candles available"}
+    labels = frame["label"].astype(str) if "label" in frame else frame["session"].astype(str)
+    if wanted_bar:
+        matches = np.flatnonzero(labels.to_numpy() == wanted_bar)
+        if not len(matches):
+            return {"ok": False, "error": "completed bar not found"}
+        index = int(matches[-1])
+    else:
+        index = len(frame) - 1
+    context = lab.strategy_context(symbol, tf, frame, live=True)
+    decision_trace = build_trace(strategy["definition"], context, index, str(labels.iloc[index]))
+    return {"ok": True, "trace": decision_trace,
+            "first_failing_condition": decision_trace["first_failing_condition"]}
+
+
 def handler_for(lab: Lab):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a: Any) -> None:
@@ -1805,6 +1840,13 @@ def handler_for(lab: Lab):
                 from urllib.parse import parse_qs, urlparse
                 q = parse_qs(urlparse(self.path).query)
                 body = json.dumps(lab.bars(q.get("s", [""])[0].upper(), q.get("tf", ["5m"])[0]), default=float).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/api/why?"):
+                from urllib.parse import parse_qs, urlparse
+                body = json.dumps(why_response(lab, parse_qs(urlparse(self.path).query))).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
