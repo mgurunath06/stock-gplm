@@ -59,11 +59,13 @@
 | S32 | 2026-11-29 | 7d7bcf2 | 156 passed | Accepted |
 | S33 | 2026-11-29 | 136f260 | 162 passed | Accepted (no fix needed) |
 | S34 | 2026-11-29 | 25c8be5 | 165 passed | Accepted (fix: failed units are retried on rerun) |
-| S35 | 2026-11-29 | this commit | 173 passed | Accepted (no fix needed) |
+| S35 | 2026-11-29 | 2233355 | 173 passed | Accepted (no fix needed) |
+| S36 | 2026-11-29 | this commit | 368 passed (with S36b) | Accepted (fix: restored pre-S36 screener API, see S36b) |
+| S36b | 2026-11-29 | this commit | 368 passed | Accepted after 2nd pass (fixes: pivot names clashed with r2; duplicate DSL names now refused; turns green = cross) |
 
 ## Next session
 
-S36
+S37
 
 ## Open issues
 

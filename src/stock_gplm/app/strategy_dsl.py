@@ -892,6 +892,8 @@ FEATURE_FUNCS = {"feature"}
 
 def fn(name: str, lo: int, hi: int, doc: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     def deco(f: Callable[..., Any]) -> Callable[..., Any]:
+        if name in FUNCTIONS:
+            raise ValueError(f"DSL function {name!r} is already defined")
         FUNCTIONS[name] = (lo, hi, doc)
         _IMPL[name] = f
         return f
@@ -1353,6 +1355,8 @@ def _bb(c: Context, x: Any, n: Any, k: Any) -> tuple[np.ndarray, np.ndarray, np.
 
 fn("bb_upper", 1, 3, "Bollinger upper bb_upper(x[, 20, 2])")(lambda c, x, n=20, k=2: _bb(c, x, n, k)[0])
 fn("bb_lower", 1, 3, "Bollinger lower")(lambda c, x, n=20, k=2: _bb(c, x, n, k)[2])
+fn("bb_middle", 1, 2, "Bollinger middle (simple moving average) bb_middle(x[, 20])")(
+    lambda c, x, n=20: sma(_arr(c, x), _n(n)))
 fn("bb_width", 1, 3, "Bollinger width (upper-lower)/middle")(
     lambda c, x, n=20, k=2: _div(_bb(c, x, n, k)[0] - _bb(c, x, n, k)[2], _bb(c, x, n, k)[1]))
 fn("pctb", 1, 3, "Bollinger %B")(
@@ -1361,6 +1365,16 @@ fn("kc_upper", 0, 3, "Keltner upper ema(close,n) + k*atr(atr_n) kc_upper([20, 2,
     lambda c, n=20, k=2, a=None: ema(c.close, _n(n)) + _f(k) * rma(true_range(c.high, c.low, c.close), _n(a if a is not None else n)))
 fn("kc_lower", 0, 3, "Keltner lower")(
     lambda c, n=20, k=2, a=None: ema(c.close, _n(n)) - _f(k) * rma(true_range(c.high, c.low, c.close), _n(a if a is not None else n)))
+fn("donchian_upper", 0, 1, "Donchian upper band donchian_upper([20])")(
+    lambda c, n=20: rolling_max(c.high, _n(n)))
+fn("donchian_lower", 0, 1, "Donchian lower band donchian_lower([20])")(
+    lambda c, n=20: rolling_min(c.low, _n(n)))
+fn("donchian_middle", 0, 1, "Donchian midpoint donchian_middle([20])")(
+    lambda c, n=20: (rolling_max(c.high, _n(n)) + rolling_min(c.low, _n(n))) / 2)
+fn("ichimoku_tenkan", 0, 1, "Ichimoku Tenkan-sen ichimoku_tenkan([9])")(
+    lambda c, n=9: (rolling_max(c.high, _n(n)) + rolling_min(c.low, _n(n))) / 2)
+fn("ichimoku_kijun", 0, 1, "Ichimoku Kijun-sen ichimoku_kijun([26])")(
+    lambda c, n=26: (rolling_max(c.high, _n(n)) + rolling_min(c.low, _n(n))) / 2)
 fn("dpo", 1, 1, "causal detrended price oscillator close[n/2+1] - sma(close, n)")(
     lambda c, n: shift(c.close, _n(n) // 2 + 1) - sma(c.close, _n(n)))
 
@@ -1564,6 +1578,45 @@ fn("prev_day_low", 0, 1, "low of the k-th previous session")(lambda c, k=1: _pre
 fn("prev_day_close", 0, 1, "close of the k-th previous session")(
     lambda c, k=1: _prev_session(c, "close", _n(k, lo=1, hi=20)))
 fn("day_open", 0, 0, "current session open")(lambda c: _session_cum(c, c.open, "first") if c.intraday else c.open)
+
+
+def _previous_floor_levels(c: Context) -> tuple[np.ndarray, ...]:
+    """Classic levels from the previous completed session only."""
+    h, lo, close = (_prev_session(c, field) for field in ("high", "low", "close"))
+    pivot = (h + lo + close) / 3
+    spread = h - lo
+    return (pivot, 2 * pivot - lo, pivot + spread, h + 2 * (pivot - lo),
+            2 * pivot - h, pivot - spread, lo - 2 * (h - pivot))
+
+
+for _level_index, _level_name in enumerate(("pivot", "pivot_r1", "pivot_r2", "pivot_r3", "pivot_s1", "pivot_s2", "pivot_s3")):
+    fn(_level_name, 0, 0, f"classic previous-session floor {_level_name}")(
+        lambda c, _index=_level_index: _previous_floor_levels(c)[_index])
+
+
+def _previous_camarilla_levels(c: Context) -> tuple[np.ndarray, ...]:
+    h, lo, close = (_prev_session(c, field) for field in ("high", "low", "close"))
+    spread = h - lo
+    return tuple(close + spread * factor for factor in (1.1 / 12, 1.1 / 6, 1.1 / 4, 1.1 / 2,
+                                                          -1.1 / 12, -1.1 / 6, -1.1 / 4, -1.1 / 2))
+
+
+for _level_index, _level_name in enumerate(("cam_r1", "cam_r2", "cam_r3", "cam_r4",
+                                             "cam_s1", "cam_s2", "cam_s3", "cam_s4")):
+    fn(_level_name, 0, 0, f"previous-session Camarilla {_level_name}")(
+        lambda c, _index=_level_index: _previous_camarilla_levels(c)[_index])
+
+
+def _previous_cpr_levels(c: Context) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    h, lo, close = (_prev_session(c, field) for field in ("high", "low", "close"))
+    pivot = (h + lo + close) / 3
+    bc = (h + lo) / 2
+    return pivot, bc, 2 * pivot - bc
+
+
+for _level_index, _level_name in enumerate(("cpr_pivot", "cpr_bc", "cpr_tc")):
+    fn(_level_name, 0, 0, f"previous-session CPR {_level_name}")(
+        lambda c, _index=_level_index: _previous_cpr_levels(c)[_index])
 
 
 @fn("vwap", 0, 0, "session VWAP (intraday lanes)")
