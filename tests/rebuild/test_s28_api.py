@@ -173,7 +173,7 @@ def test_openapi_parses_and_lists_every_route():
     path = Path(__file__).parents[2] / "src" / "stock_gplm" / "app" / "api" / "openapi.json"
     document = json.loads(path.read_text(encoding="utf-8"))
     assert document["openapi"] == "3.1.0"
-    assert set(document["paths"]) == {
+    assert set(document["paths"]) >= {  # S29 adds the write routes
         "/docs", "/openapi.json", "/api/v1/health", "/api/v1/signals",
         "/api/v1/stocks/{symbol}", "/api/v1/strategies", "/api/v1/processes",
         "/api/v1/why", "/api/v1/events",

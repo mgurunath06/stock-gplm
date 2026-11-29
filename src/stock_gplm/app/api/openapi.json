@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM read API", "version": "1.0.0"},
+  "info": {"title": "Stock GPLM API", "version": "1.1.0"},
   "servers": [{"url": "http://127.0.0.1:8766"}],
   "components": {
     "securitySchemes": {
@@ -20,7 +20,12 @@
       }},
       "Strategies": {"type": "object", "required": ["strategies"], "properties": {"strategies": {"type": "array", "items": {"type": "object", "required": ["id", "state", "version", "last_transition", "drift_alerts_muted", "paper"]}}}},
       "Processes": {"type": "object", "required": ["processes", "oracle_readiness"], "properties": {"processes": {"type": "array", "items": {"type": "object"}}, "oracle_readiness": {"type": ["object", "null"]}}},
-      "Why": {"type": "object", "required": ["ok", "trace", "first_failing_condition"], "properties": {"ok": {"const": true}, "trace": {"type": "object"}, "first_failing_condition": {}}}
+      "Why": {"type": "object", "required": ["ok", "trace", "first_failing_condition"], "properties": {"ok": {"const": true}, "trace": {"type": "object"}, "first_failing_condition": {}}},
+      "Confirmation": {"type": "object", "required": ["confirmation_id", "action", "args", "requested_by", "created", "expires"], "properties": {
+        "confirmation_id": {"type": "string"}, "action": {"type": "string"}, "args": {"type": "object"},
+        "requested_by": {"type": "string"}, "created": {"type": "string", "format": "date-time"},
+        "expires": {"type": "string", "format": "date-time"}
+      }}
     }
   },
   "security": [{"deviceToken": []}],
@@ -47,6 +52,20 @@
     ], "responses": {"200": {"description": "Decision trace", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Why"}}}}, "400": {"description": "Missing query"}, "404": {"description": "Trace not found"}}}},
     "/api/v1/events": {"get": {"summary": "Server-Sent Events after a ledger sequence", "parameters": [
       {"name": "since", "in": "query", "schema": {"type": "integer", "minimum": 0, "default": 0}}
-    ], "responses": {"200": {"description": "SSE stream", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "400": {"description": "Invalid sequence"}}}}
+    ], "responses": {"200": {"description": "SSE stream", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "400": {"description": "Invalid sequence"}}}},
+    "/api/v1/csrf": {"get": {"summary": "Issue a CSRF token for this authenticated device session", "responses": {"200": {"description": "CSRF token"}}}},
+    "/api/v1/confirmations": {"get": {"summary": "List unexpired pending confirmations", "responses": {"200": {"description": "Pending confirmations"}}}},
+    "/api/v1/confirmations/{id}/confirm": {"post": {"summary": "Execute one pending confirmation", "parameters": [
+      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
+    ], "responses": {"200": {"description": "Executed"}, "400": {"description": "Rejected by domain rule"}, "410": {"description": "Expired or already used"}}}},
+    "/api/v1/strategies/{id}/state": {"post": {"summary": "Request a confirmed strategy state transition", "parameters": [
+      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
+    ], "responses": {"202": {"description": "Confirmation requested"}}}},
+    "/api/v1/signals/{key}/took": {"post": {"summary": "Record that the owner took a signal", "responses": {"200": {"description": "Journaled once"}}}},
+    "/api/v1/signals/{key}/skip": {"post": {"summary": "Record that the owner skipped a signal", "responses": {"200": {"description": "Journaled once"}}}},
+    "/api/v1/drift/{strategy}/{version}/approve-recovery": {"post": {"summary": "Request confirmed drift recovery approval", "responses": {"202": {"description": "Confirmation requested"}}}},
+    "/api/v1/processes/{name}/{action}": {"post": {"summary": "Request confirmed supervisor start, stop, or restart", "responses": {"202": {"description": "Confirmation requested"}}}}
   }
 }

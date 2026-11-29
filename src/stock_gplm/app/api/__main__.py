@@ -43,7 +43,17 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
         self._dispatch("POST")
 
     def _dispatch(self, method: str) -> None:
-        request = {"method": method, "path": self.path, "headers": dict(self.headers.items())}
+        body = b""
+        if method == "POST":
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                size = -1
+            if size < 0 or size > 64 * 1024:
+                self.send_error(400, "invalid request size")
+                return
+            body = self.rfile.read(size)
+        request = {"method": method, "path": self.path, "headers": dict(self.headers.items()), "body": body}
         status, headers, body = handle(request, self.server.context)
         self.send_response(status)
         for key, value in headers.items():
@@ -62,16 +72,32 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
         LOGGER.info("API %s - %s", self.address_string(), message % args)
 
 
-def build_context(event_log: EventLog | None = None) -> ApiContext:
+def build_context(
+    event_log: EventLog | None = None,
+    *,
+    notifier: Any = None,
+    supervisor_client: Any = None,
+) -> ApiContext:
     settings = load(REPO / "config" / "app" / "gplm.windows.json")
     research = settings.section("research")
     writable = Path(research.get("strategy_library_home") or (settings.home / "strategy-library"))
     library = StrategyLibrary([REPO / "config" / "strategies" / "library"], writable)
     home = control_home()
+    api = settings.section("api")
+    port = int(api.get("port", 8766))
+    public_base_url = str(api.get("public_base_url") or f"http://127.0.0.1:{port}")
+    raw_allowed = api.get("allowed_origins", ())
+    if isinstance(raw_allowed, str):
+        raw_allowed = (raw_allowed,)
+    allowed = tuple(str(item) for item in raw_allowed if str(item).strip())
     return ApiContext(
         event_log or EventLog(event_log_path()),
         library,
         TokenStore(home / "api-device-tokens.json"),
+        notifier=notifier,
+        supervisor_client=supervisor_client,
+        public_base_url=public_base_url,
+        allowed_origins=allowed,
     )
 
 
@@ -84,8 +110,10 @@ def main() -> int:
         raise ValueError("the API default interface must not be a wildcard address")
     port = int(api.get("port", 8766))
     log = EventLog(event_log_path())
-    context = build_context(log)
     notifier = NtfyNotifier()
+    from ..cli import SupervisorClient
+
+    context = build_context(log, notifier=notifier, supervisor_client=SupervisorClient())
     worker = ApiWorker(log, control_home() / "api-notifier-cursor.json", notifier)
     servers = [ApiServer((host, port), context)]
     tailscale = str(api.get("tailscale_host", "")).strip()

@@ -1,25 +1,35 @@
 """Pure request handlers for the S28 read-only API."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
-from datetime import date, datetime
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+import hashlib
+import hmac
 import json
 from pathlib import Path
 import re
+import secrets
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
-from ..drift import alerts_muted
+from ..drift import alerts_muted, approve_recovery
 from ..eventlog import Event, EventLog
-from ..strategy_library import StrategyLibrary
+from ..live_lab import strategy_transition_response
+from ..strategy_library import StrategyConfigError, StrategyLibrary
 from .auth import TokenStore
 
 
 IST = ZoneInfo("Asia/Kolkata")
 JSON_HEADERS = {"Content-Type": "application/json; charset=utf-8"}
 _STOCK_PATH = re.compile(r"^/api/v1/stocks/([^/]+)$")
+_STRATEGY_STATE_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/state$")
+_SIGNAL_ACTION_PATH = re.compile(r"^/api/v1/signals/([^/]+)/(took|skip)$")
+_DRIFT_APPROVAL_PATH = re.compile(r"^/api/v1/drift/([^/]+)/([^/]+)/approve-recovery$")
+_PROCESS_ACTION_PATH = re.compile(r"^/api/v1/processes/([^/]+)/(restart|stop|start)$")
+_CONFIRM_PATH = re.compile(r"^/api/v1/confirmations/([^/]+)/confirm$")
+_CONFIRM_TTL = timedelta(minutes=2)
 
 
 @dataclass(slots=True)
@@ -28,6 +38,12 @@ class ApiContext:
     strategy_library: StrategyLibrary
     token_store: TokenStore
     today: date | None = None
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+    supervisor_client: Any = None
+    notifier: Any = None
+    public_base_url: str = "http://127.0.0.1:8766"
+    allowed_origins: tuple[str, ...] = ()
+    csrf_tokens: dict[str, str] = field(default_factory=dict)
 
 
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -41,14 +57,57 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     parsed = urlsplit(target)
     path = parsed.path
     query = _query(request.get("query"), parsed.query)
-    if method != "GET":
-        return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
     if path == "/docs":
+        if method != "GET":
+            return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
         return 200, {"Content-Type": "text/html; charset=utf-8"}, _docs_html()
     if path == "/openapi.json":
+        if method != "GET":
+            return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
         return 200, JSON_HEADERS.copy(), _openapi_path().read_bytes()
-    if path.startswith("/api/") and not _authorized(request, context.token_store):
+
+    headers = _headers(request)
+    confirmation_match = _CONFIRM_PATH.fullmatch(path)
+    action_token = query.get("token", "") if confirmation_match else ""
+    device_id = _device_identity(headers, context.token_store)
+    if action_token and confirmation_match and _valid_action_token(context, confirmation_match.group(1), action_token):
+        device_id = "ntfy-action"
+    if path.startswith("/api/") and device_id is None:
         return _json(401, {"error": "unauthorized"}, {"WWW-Authenticate": "Bearer"})
+    if path.startswith("/api/") and headers.get("origin") and not _origin_allowed(headers, context):
+        response = _json(403, {"error": "foreign_origin"})
+        if method == "POST":
+            _audit(context, str(device_id), "browser_write", {"path": path}, "rejected", response)
+        return response
+    if method == "POST" and headers.get("origin"):
+        expected = context.csrf_tokens.get(str(device_id), "")
+        if not expected or not hmac.compare_digest(headers.get("x-csrf-token", ""), expected):
+            response = _json(403, {"error": "invalid_csrf_token"})
+            _audit(context, str(device_id), "browser_write", {"path": path}, "rejected", response)
+            return response
+
+    if method == "GET" and path == "/api/v1/csrf":
+        token = secrets.token_urlsafe(32)
+        context.csrf_tokens[str(device_id)] = token
+        return _json(200, {"csrf_token": token})
+    if method == "GET" and path == "/api/v1/confirmations":
+        return _json(200, {"confirmations": pending_confirmations(context)})
+    if method == "POST" and confirmation_match:
+        idempotency_key = headers.get("idempotency-key", "").strip()
+        if idempotency_key:
+            replay = _idempotency_replay(context, str(device_id), idempotency_key)
+            if replay is not None:
+                _audit(context, str(device_id), "idempotency_replay", {"path": path}, "replayed", replay)
+                return replay
+        response = confirm_pending(context, confirmation_match.group(1), str(device_id))
+        if idempotency_key:
+            _audit(context, str(device_id), "idempotency_result", {"key": idempotency_key, "path": path},
+                   "stored", response, idempotency_key=idempotency_key)
+        return response
+    if method == "POST":
+        return _handle_write(path, request, context, str(device_id), headers)
+    if method != "GET":
+        return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET, POST"})
     if path == "/api/v1/health":
         return health(context)
     if path == "/api/v1/signals":
@@ -211,10 +270,313 @@ def events(context: ApiContext, query: Mapping[str, str]) -> Response:
     return 200, {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache"}, stream()
 
 
-def _authorized(request: Mapping[str, Any], store: TokenStore) -> bool:
-    headers = {str(key).casefold(): str(value) for key, value in dict(request.get("headers") or {}).items()}
+def _handle_write(
+    path: str,
+    request: Mapping[str, Any],
+    context: ApiContext,
+    device_id: str,
+    headers: Mapping[str, str],
+) -> Response:
+    try:
+        body = _body(request)
+    except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        response = _json(400, {"error": str(exc)})
+        _audit(context, device_id, "invalid_request", {"path": path}, "rejected", response)
+        return response
+
+    idempotency_key = headers.get("idempotency-key", "").strip()
+    if idempotency_key:
+        replay = _idempotency_replay(context, device_id, idempotency_key)
+        if replay is not None:
+            _audit(context, device_id, "idempotency_replay", {"path": path}, "replayed", replay)
+            return replay
+
+    match = _SIGNAL_ACTION_PATH.fullmatch(path)
+    if match:
+        response = _record_signal_action(context, unquote(match.group(1)), match.group(2), body, device_id)
+    else:
+        action: str | None = None
+        args: dict[str, Any] = {}
+        match = _STRATEGY_STATE_PATH.fullmatch(path)
+        if match:
+            action = "strategy_state"
+            args = {"strategy_id": unquote(match.group(1)), "to_state": body.get("to_state"),
+                    "reason": body.get("reason", "")}
+        match = _DRIFT_APPROVAL_PATH.fullmatch(path)
+        if match:
+            action = "approve_recovery"
+            args = {"strategy_id": unquote(match.group(1)), "version": unquote(match.group(2)),
+                    "reason": body.get("reason", "")}
+        match = _PROCESS_ACTION_PATH.fullmatch(path)
+        if match:
+            action = "process_control"
+            args = {"name": unquote(match.group(1)), "command": match.group(2)}
+        if action is None:
+            read_only = path in {"/api/v1/health", "/api/v1/signals", "/api/v1/strategies", "/api/v1/processes",
+                                 "/api/v1/why", "/api/v1/events"} or bool(_STOCK_PATH.fullmatch(path))
+            response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
+                        else _json(404, {"error": "not_found"}))
+            _audit(context, device_id, "unknown_write", {"path": path}, "rejected", response)
+        else:
+            response = _request_confirmation(context, device_id, action, args)
+
+    if idempotency_key:
+        _audit(context, device_id, "idempotency_result", {"key": idempotency_key, "path": path},
+               "stored", response, idempotency_key=idempotency_key)
+    return response
+
+
+def _record_signal_action(
+    context: ApiContext,
+    signal_key: str,
+    action: str,
+    body: Mapping[str, Any],
+    device_id: str,
+) -> Response:
+    args = {"signal_key": signal_key, "action": action, "note": str(body.get("note", ""))}
+    journal_key = f"owner-journal|{signal_key}|{action}"
+    first = next((event for event in context.event_log.tail(0)
+                  if event.kind == "note" and event.payload.get("key") == journal_key), None)
+    if first is None:
+        context.event_log.append_note(journal_key, {
+            "record_type": "owner_signal_journal",
+            "signal_key": signal_key,
+            "action": action,
+            "note": args["note"],
+            "device_id": device_id,
+            "created": _iso(_now(context)),
+        })
+        result = "recorded"
+    else:
+        result = "already_recorded"
+    response = _json(200, {"ok": True, "signal_key": signal_key, "action": action, "result": result})
+    _audit(context, device_id, f"signal_{action}", args, result, response)
+    return response
+
+
+def _request_confirmation(context: ApiContext, device_id: str, action: str, args: Mapping[str, Any]) -> Response:
+    now = _now(context)
+    confirmation_id = secrets.token_urlsafe(12)
+    action_token = secrets.token_urlsafe(32)
+    record = {
+        "confirmation_id": confirmation_id,
+        "action": action,
+        "args": dict(args),
+        "requested_by": device_id,
+        "created": _iso(now),
+        "expires": _iso(now + _CONFIRM_TTL),
+        "action_token_hash": _token_hash(action_token),
+    }
+    response = _json(202, {key: record[key] for key in (
+        "confirmation_id", "action", "args", "requested_by", "created", "expires"
+    )})
+    _audit(context, device_id, action, dict(args), "requested", response, confirmation=record)
+    confirm_url = (
+        f"{context.public_base_url.rstrip('/')}/api/v1/confirmations/{quote(confirmation_id)}/confirm"
+        f"?token={quote(action_token)}"
+    )
+    if context.notifier is not None:
+        context.notifier.publish({
+            "title": "Stock GPLM confirmation",
+            "message": f"Approve {action} before {_iso(now + _CONFIRM_TTL)}",
+            "confirmation_id": confirmation_id,
+            "confirm_url": confirm_url,
+            "actions": f"http, Confirm, {confirm_url}, method=POST",
+        })
+    return response
+
+
+def pending_confirmations(context: ApiContext) -> list[dict[str, Any]]:
+    now = _now(context)
+    rows: list[dict[str, Any]] = []
+    for record in _confirmation_requests(context).values():
+        confirmation_id = str(record["confirmation_id"])
+        if _confirmation_finished(context, confirmation_id):
+            continue
+        if now >= _parse_time(record["expires"]):
+            continue
+        rows.append({key: record[key] for key in (
+            "confirmation_id", "action", "args", "requested_by", "created", "expires"
+        )})
+    return sorted(rows, key=lambda row: str(row["created"]))
+
+
+def confirm_pending(context: ApiContext, confirmation_id: str, device_id: str) -> Response:
+    record = _confirmation_requests(context).get(confirmation_id)
+    if record is None:
+        response = _json(404, {"error": "confirmation_not_found"})
+        _audit(context, device_id, "confirmation", {"confirmation_id": confirmation_id}, "rejected", response)
+        return response
+    args = dict(record.get("args") or {})
+    action = str(record.get("action", ""))
+    if _confirmation_finished(context, confirmation_id):
+        response = _json(410, {"error": "confirmation_gone"})
+        _audit(context, device_id, action, args, "rejected", response, confirmation_id=confirmation_id)
+        return response
+    if _now(context) >= _parse_time(record["expires"]):
+        response = _json(410, {"error": "confirmation_expired"})
+        _audit(context, device_id, action, args, "expired", response, confirmation_id=confirmation_id)
+        return response
+
+    claim_key = f"confirmation-claim|{confirmation_id}"
+    claim = context.event_log.append_note(claim_key, {"confirmation_id": confirmation_id})
+    if claim is None:
+        response = _json(410, {"error": "confirmation_gone"})
+        _audit(context, device_id, action, args, "rejected", response, confirmation_id=confirmation_id)
+        return response
+    response = _execute_confirmation(context, action, args)
+    result = "confirmed" if response[0] < 400 else "rejected"
+    _audit(context, device_id, action, args, result, response, confirmation_id=confirmation_id)
+    return response
+
+
+def _execute_confirmation(context: ApiContext, action: str, args: Mapping[str, Any]) -> Response:
+    try:
+        if action == "strategy_state":
+            adapter = type("TransitionAdapter", (), {
+                "strategy_library": context.strategy_library,
+                "pending_strategy_effective": {},
+            })()
+            status, payload = strategy_transition_response(
+                adapter,
+                str(args["strategy_id"]),
+                {"to_state": args.get("to_state", ""), "reason": args.get("reason", "")},
+                _now(context).astimezone(IST),
+            )
+            return _json(status, payload)
+        if action == "approve_recovery":
+            approved = approve_recovery(
+                context.event_log,
+                str(args["strategy_id"]),
+                str(args["version"]),
+                actor="owner",
+                reason=str(args.get("reason", "")),
+            )
+            if not approved:
+                return _json(400, {"ok": False, "error": "strategy version is not muted"})
+            return _json(200, {"ok": True, "approved": True})
+        if action == "process_control":
+            if context.supervisor_client is None:
+                return _json(503, {"error": "supervisor_unavailable"})
+            command = str(args["command"])
+            name = str(args["name"])
+            snapshot = getattr(context.supervisor_client, command)(name)
+            return _json(200, {"ok": True, "status": snapshot})
+    except (KeyError, PermissionError, ValueError, StrategyConfigError) as exc:
+        return _json(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:  # the supervisor client exposes a RuntimeError subclass
+        return _json(503, {"ok": False, "error": str(exc)})
+    return _json(400, {"ok": False, "error": "unknown confirmation action"})
+
+
+def _audit(
+    context: ApiContext,
+    device_id: str,
+    action: str,
+    args: Mapping[str, Any],
+    result: str,
+    response: Response,
+    **extra: Any,
+) -> None:
+    status, _headers_out, raw = response
+    body = json.loads(raw.decode("utf-8")) if isinstance(raw, bytes) else {"stream": True}
+    context.event_log._append_event("audit", {  # audit is permanent under the S22 compaction contract
+        "device_id": device_id,
+        "action": action,
+        "args": dict(args),
+        "result": result,
+        "response": {"status": status, "body": body},
+        **extra,
+    })
+
+
+def _idempotency_replay(context: ApiContext, device_id: str, key: str) -> Response | None:
+    for event in context.event_log.tail(0):
+        if event.kind != "audit" or event.payload.get("idempotency_key") != key:
+            continue
+        if event.payload.get("device_id") != device_id:
+            continue
+        response = event.payload.get("response") or {}
+        return _json(int(response.get("status", 500)), response.get("body", {}))
+    return None
+
+
+def _confirmation_requests(context: ApiContext) -> dict[str, Mapping[str, Any]]:
+    records: dict[str, Mapping[str, Any]] = {}
+    for event in context.event_log.tail(0):
+        if event.kind != "audit" or event.payload.get("result") != "requested":
+            continue
+        confirmation = event.payload.get("confirmation")
+        if isinstance(confirmation, Mapping):
+            records[str(confirmation.get("confirmation_id", ""))] = confirmation
+    return records
+
+
+def _confirmation_finished(context: ApiContext, confirmation_id: str) -> bool:
+    return any(
+        event.kind == "note" and event.payload.get("key") == f"confirmation-claim|{confirmation_id}"
+        for event in context.event_log.tail(0)
+    )
+
+
+def _valid_action_token(context: ApiContext, confirmation_id: str, token: str) -> bool:
+    record = _confirmation_requests(context).get(confirmation_id)
+    return bool(record and hmac.compare_digest(str(record.get("action_token_hash", "")), _token_hash(token)))
+
+
+def _headers(request: Mapping[str, Any]) -> dict[str, str]:
+    return {str(key).casefold(): str(value) for key, value in dict(request.get("headers") or {}).items()}
+
+
+def _device_identity(headers: Mapping[str, str], store: TokenStore) -> str | None:
     scheme, _, token = headers.get("authorization", "").partition(" ")
-    return scheme.casefold() == "bearer" and store.verify(token.strip())
+    if scheme.casefold() != "bearer":
+        return None
+    verifier = getattr(store, "verify_identity", None)
+    if callable(verifier):
+        return verifier(token.strip())
+    return "authenticated-device" if store.verify(token.strip()) else None
+
+
+def _origin_allowed(headers: Mapping[str, str], context: ApiContext) -> bool:
+    origin = headers.get("origin", "").rstrip("/")
+    host = headers.get("host", "")
+    allowed = {item.rstrip("/") for item in context.allowed_origins}
+    if host:
+        allowed.update({f"http://{host}", f"https://{host}"})
+    return origin in allowed
+
+
+def _body(request: Mapping[str, Any]) -> dict[str, Any]:
+    value = request.get("body", b"")
+    if value in (None, b"", ""):
+        return {}
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    parsed = json.loads(str(value))
+    if not isinstance(parsed, dict):
+        raise ValueError("JSON body must be an object")
+    return parsed
+
+
+def _now(context: ApiContext) -> datetime:
+    value = context.clock()
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _parse_time(value: Any) -> datetime:
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _query(value: Any, raw: str) -> dict[str, str]:

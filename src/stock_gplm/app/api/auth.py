@@ -54,9 +54,14 @@ class TokenStore:
         return changed
 
     def verify(self, token: str) -> bool:
+        return self.verify_identity(token) is not None
+
+    def verify_identity(self, token: str) -> str | None:
+        """Return the authenticated device id, or ``None`` for an invalid token."""
+
         token_id, separator, secret = token.partition(".")
         if not separator or not token_id or not secret:
-            return False
+            return None
         document = self._load()
         matched: dict[str, Any] | None = None
         # Hash every record with the presented secret so lookup timing does not
@@ -75,10 +80,10 @@ class TokenStore:
             if same:
                 matched = record
         if matched is None or bool(matched.get("revoked", False)):
-            return False
+            return None
         matched["last_used"] = _now()
         self._save(document)
-        return True
+        return str(matched["id"])
 
     def _load(self) -> dict[str, Any]:
         try:

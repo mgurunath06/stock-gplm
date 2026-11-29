@@ -51,11 +51,12 @@
 | S25 | 2026-11-29 | 74103c9 | receiver process (reconciled bars into the event log with provenance), engine package (tails the event log with a persisted cursor, 60-session warm-up, shared evaluator and traces, idempotent signals/alerts/notes, no notifications) and research_process (learn cycle once a day outside market hours); 3 tests pass | Pass after 2 Claude fixes (engine warm-up read a ts column that ingest does not have, so it would crash on start; supervisor now launches research_process and the new modules; daily timeframes logged as open issue) |
 | S26 | 2026-11-29 | 89b78db | paper.py: next-1-minute-open fills with slippage from costs.py (0.05% fallback), gap-aware stop/target, trail, EMA20-close and square-off exits, costs in net return, R and MFE/MAE, Active/Shadow marked, idempotent outcomes; 5 tests pass | Pass with 1 open issue (EMA20-close must use the strategy timeframe's EMA20 at its candle close, not a 1-minute EMA; runner not yet wired into a process) |
 | S27 | 2026-11-29 | 54e473e | drift.py per SPECS: avg net R, no decision before 20 closed trades, last 30, fixed-seed bootstrap 5th percentile; mutes phone alerts only (lifecycle untouched) via alerts_muted(); recovery proposed after 20 in-band trades, cleared only by owner approval; 4 tests pass | Pass after 1 Claude fix (tests wrote databases to a fixed repo path that a second run could not reuse) |
-| S28 | 2026-11-29 | this commit | api package on the stdlib: token-protected read endpoints (signals, stocks, strategies, processes, why, health) + SSE events, openapi.json and offline /docs, 127.0.0.1 default; pbkdf2-hashed revocable device tokens; worker pushes Active, unmuted, non-catch-up notes via ntfy with a cursor and runs the paper tracker with the strategy timeframe's EMA20; 13 tests pass | Pass after 1 Claude addition (engine notes now carry a title and entry/stop/target message, so phone pushes are readable) |
+| S28 | 2026-11-29 | 2ae6b6c | api package on the stdlib: token-protected read endpoints (signals, stocks, strategies, processes, why, health) + SSE events, openapi.json and offline /docs, 127.0.0.1 default; pbkdf2-hashed revocable device tokens; worker pushes Active, unmuted, non-catch-up notes via ntfy with a cursor and runs the paper tracker with the strategy timeframe's EMA20; 13 tests pass | Pass after 1 Claude addition (engine notes now carry a title and entry/stop/target message, so phone pushes are readable) |
+| S29 | 2026-11-29 | this commit | API writes: strategy state (S05 transition, next candle), Took/Skip, drift recovery approval, process control; 2-minute single-use confirmations via app, gplm approve/pending or ntfy one-time action URL; Idempotency-Key replay; audit events; CSRF for browser origins; 5 tests pass | Pass after 1 Claude fix (POST to a read endpoint returned 404 instead of 405; S28 route test widened for the new write routes) |
 
 ## Next session
 
-S29
+S30
 
 ## Open issues
 

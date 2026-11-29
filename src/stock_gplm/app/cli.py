@@ -1009,6 +1009,52 @@ def cmd_supervisor_status(args: argparse.Namespace) -> int:
     return _call_supervisor(args, "status")
 
 
+def _confirmation_context(args: argparse.Namespace) -> tuple[Any, bool]:
+    injected = getattr(args, "api_context", None)
+    if injected is not None:
+        return injected, False
+    from .api.__main__ import build_context
+
+    return build_context(supervisor_client=SupervisorClient()), True
+
+
+def cmd_approve(args: argparse.Namespace) -> int:
+    """Confirm one pending S29 write directly from the owner PC."""
+
+    from .api.handlers import confirm_pending
+
+    context, owned = _confirmation_context(args)
+    try:
+        status, _headers, body = confirm_pending(context, args.confirmation_id, "cli")
+        payload = json.loads(body.decode("utf-8"))
+        _p(json.dumps(payload, indent=2) if args.json else payload.get("error", "confirmed"))
+        return 0 if status < 400 else 1
+    finally:
+        if owned:
+            context.event_log.close()
+
+
+def cmd_pending(args: argparse.Namespace) -> int:
+    """List unexpired, unconfirmed S29 writes."""
+
+    from .api.handlers import pending_confirmations
+
+    context, owned = _confirmation_context(args)
+    try:
+        rows = pending_confirmations(context)
+        if args.json:
+            _p(json.dumps({"confirmations": rows}, indent=2))
+        elif not rows:
+            _p("No pending confirmations.")
+        else:
+            for row in rows:
+                _p(f"{row['confirmation_id']}  {row['action']}  expires {row['expires']}")
+        return 0
+    finally:
+        if owned:
+            context.event_log.close()
+
+
 def format_supervisor_status(
     snapshot: Mapping[str, Mapping[str, object]], *, now: datetime | None = None
 ) -> list[str]:
@@ -1588,6 +1634,9 @@ def build_parser() -> argparse.ArgumentParser:
     add("status", cmd_supervisor_status, "show the four supervised processes")
     restart = add("restart", cmd_supervisor_restart, "restart one supervised process")
     restart.add_argument("process", choices=PROCESS_NAMES)
+    approve = add("approve", cmd_approve, "approve one pending API confirmation")
+    approve.add_argument("confirmation_id")
+    add("pending", cmd_pending, "list pending API confirmations")
     add("app-status", cmd_app_status, "lock, live progress and latest runs")
     sy = add("symbols", cmd_symbols, "list the local universe")
     sy.add_argument("--all", action="store_true")
@@ -1599,6 +1648,7 @@ def main(
     *,
     supervisor_client: SupervisorClientLike | None = None,
     supervisor_factory: Any = None,
+    api_context: Any = None,
 ) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "research":
@@ -1608,6 +1658,7 @@ def main(
     args = build_parser().parse_args(argv)
     args.supervisor_client = supervisor_client
     args.supervisor_factory = supervisor_factory
+    args.api_context = api_context
     return int(args.func(args) or 0)
 
 
