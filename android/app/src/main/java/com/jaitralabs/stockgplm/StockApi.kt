@@ -98,6 +98,10 @@ interface ReadApi {
     suspend fun signals(): ApiPayload
     suspend fun strategies(): ApiPayload
     suspend fun stock(symbol: String): ApiPayload
+    suspend fun bars(symbol: String, timeframe: String): ApiPayload = error("Bars are not supported")
+    suspend fun fires(symbol: String): ApiPayload = error("Fires are not supported")
+    suspend fun why(symbol: String, timeframe: String, strategy: String, bar: String?): ApiPayload =
+        error("Why traces are not supported")
     suspend fun health(): ApiPayload
 }
 
@@ -106,6 +110,15 @@ class RetrofitReadApi(private val service: StockApi) : ReadApi {
     override suspend fun signals(): ApiPayload = service.signals().payload()
     override suspend fun strategies(): ApiPayload = service.strategies().payload()
     override suspend fun stock(symbol: String): ApiPayload = service.stock(symbol).payload()
+    override suspend fun bars(symbol: String, timeframe: String): ApiPayload =
+        service.bars(symbol, timeframe).payload()
+    override suspend fun fires(symbol: String): ApiPayload = service.fires(symbol).payload()
+    override suspend fun why(
+        symbol: String,
+        timeframe: String,
+        strategy: String,
+        bar: String?,
+    ): ApiPayload = service.why(symbol, timeframe, strategy, bar).payload()
     override suspend fun health(): ApiPayload = service.health().payload()
 
     private fun Response<JsonElement>.payload(): ApiPayload {

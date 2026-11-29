@@ -28,6 +28,23 @@ class StockRepository(
     fun strategies(): Flow<RepositoryState> = load(CacheRequest(CacheKind.STRATEGIES), api::strategies)
     fun stock(symbol: String): Flow<RepositoryState> =
         load(CacheRequest(CacheKind.STOCK, symbol.uppercase())) { api.stock(symbol.uppercase()) }
+    fun bars(symbol: String, timeframe: String): Flow<RepositoryState> {
+        val normalized = symbol.uppercase().removeSuffix("-EQ")
+        return load(CacheRequest(CacheKind.STOCK, "bars|$normalized|$timeframe")) {
+            api.bars(normalized, timeframe)
+        }
+    }
+    fun fires(symbol: String): Flow<RepositoryState> {
+        val normalized = symbol.uppercase().removeSuffix("-EQ")
+        return load(CacheRequest(CacheKind.STOCK, "fires|$normalized")) { api.fires(normalized) }
+    }
+    fun why(symbol: String, timeframe: String, strategy: String, bar: String?): Flow<RepositoryState> {
+        val normalized = symbol.uppercase().removeSuffix("-EQ")
+        val cacheKey = "why|$normalized|$timeframe|$strategy|${bar.orEmpty()}"
+        return load(CacheRequest(CacheKind.STOCK, cacheKey)) {
+            api.why(normalized, timeframe, strategy, bar)
+        }
+    }
     fun health(): Flow<RepositoryState> = load(CacheRequest(CacheKind.HEALTH), api::health)
 
     suspend fun refreshToday() = refresh(CacheRequest(CacheKind.TODAY), api::today)

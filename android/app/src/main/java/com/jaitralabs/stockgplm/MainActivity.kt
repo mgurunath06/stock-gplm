@@ -115,7 +115,12 @@ class MainActivity : ComponentActivity() {
                     val requestedAction = notificationAction
                     if (requestedAction != null) {
                         ConfirmationScreen(requestedAction) { notificationAction = null }
-                    } else AppShell(pcStore.api().orEmpty(), deepLinkSymbol, openHealth) {
+                    } else AppShell(
+                        pairedPc = pcStore.api().orEmpty(),
+                        initialStockSymbol = deepLinkSymbol,
+                        initiallyOpenHealth = openHealth,
+                        onRequestConfirmation = { notificationAction = it },
+                    ) {
                         NtfySubscriber.stop(this)
                         NtfyPollScheduler.cancel(this)
                         tokenStore.clear()
@@ -276,6 +281,7 @@ private fun AppShell(
     pairedPc: String,
     initialStockSymbol: String?,
     initiallyOpenHealth: Boolean,
+    onRequestConfirmation: (NotificationActionRequest) -> Unit,
     onUnpair: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -337,7 +343,26 @@ private fun AppShell(
                     modifier = Modifier.padding(padding),
                 )
             }
-            AppTab.Stocks -> PlaceholderScreen(stockRoute ?: "Stocks", Modifier.padding(padding))
+            AppTab.Stocks -> if (repository == null) {
+                PlaceholderScreen("Stocks data unavailable", Modifier.padding(padding))
+            } else {
+                val route = stockRoute
+                if (route == null) {
+                    StocksScreen(
+                        repository = repository,
+                        onOpenStock = { stockRoute = "stock/${it.uppercase()}" },
+                        modifier = Modifier.padding(padding),
+                    )
+                } else {
+                    StockScreen(
+                        symbol = route.removePrefix("stock/"),
+                        repository = repository,
+                        onBack = { stockRoute = null },
+                        onTaken = onRequestConfirmation,
+                        modifier = Modifier.padding(padding),
+                    )
+                }
+            }
             AppTab.Strategies -> PlaceholderScreen("Strategies", Modifier.padding(padding))
             AppTab.Health -> SettingsScreen(pairedPc, onUnpair, Modifier.padding(padding))
         }
