@@ -1,163 +1,341 @@
-"""M6.6 — forward paper-trading ledger.
-
-A *source* (``strategy:<id>@<version>`` or ``model:<artifact id>``) is enrolled with a ``START`` event.
-From then on, only bars that **complete after enrolment** can create signals: paper trading is
-forward-only and never backfills history.
-
-Per trade the ledger appends ``SIGNAL`` (bar close) -> ``ENTRY`` (next bar open) -> ``EXIT`` (stop,
-target, gap, session close or time), or ``CANCEL`` (e.g. the next bar is blocked or in another
-session for intraday). Fills use the same conventions and per-side costs as backtests; every fill has
-``fill_basis = PAPER`` (simulated, never presented as an actual broker fill).
-
-Processing is idempotent: events are unique per ``(trade_id, kind)``, so re-running over the same bars
-after a crash or restart adds nothing twice. :func:`summary` produces the evidence the strategy
-lifecycle requires before ``PAPER_TESTED``.
-"""
+"""Pure paper-trade tracking for alerts stored in the shared event log."""
 from __future__ import annotations
 
-import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
 import math
-from typing import Any, Mapping, Sequence
+from typing import Any
 
-import numpy as np
-
-from .db import AuditDB, jdump, sha, utc_now
-from .targets import ns_label
-
-PAPER_CONTRACT = "stock-gplm.paper-ledger.m66.v1"
+from .costs import leg, slippage_bps, validate_schedule
+from .eventlog import EventLog
 
 
-def _ins(db: AuditDB, trade_id: str, kind: str, symbol: str, tf: str, source: str, bar_ns: int, price: float | None,
-         payload: Mapping[str, Any]) -> bool:
-    with db.tx() as c:
-        n = c.execute("INSERT OR IGNORE INTO paper_events (trade_id, kind, symbol, timeframe, source, bar_label, bar_ns, "
-                      "price, fill_basis, payload_json, ts_utc, run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                      (trade_id, kind, symbol, tf, source, ns_label(bar_ns) if bar_ns else "", int(bar_ns), price,
-                       "PAPER", jdump(payload), utc_now(), db.run_id)).rowcount
-    return bool(n)
+DEFAULT_SLIPPAGE_PCT = 0.0005  # 0.05% on each fill when costs do not specify it.
 
 
-def enrol(db: AuditDB, source: str, actor: str, start_ns: int, note: str = "") -> dict[str, Any]:
-    """Start forward paper trading for ``source`` at ``start_ns`` (normally 'now')."""
-    tid = f"start:{source}"
-    new = _ins(db, tid, "START", "*", "*", source, int(start_ns), None, {"actor": actor, "note": note,
-                                                                          "contract": PAPER_CONTRACT})
-    if new:
-        db.event("PAPER_ENROLLED", {"source": source, "actor": actor, "start": ns_label(int(start_ns))}, subject=source)
-    row = db.one("SELECT bar_ns FROM paper_events WHERE trade_id=? AND kind='START'", (tid,))
-    return {"source": source, "enrolled": True, "new": new, "start": ns_label(int(row["bar_ns"]))}
+@dataclass(frozen=True, slots=True)
+class PaperCosts:
+    """Fractional per-fill assumptions used by the paper tracker."""
+
+    slippage: float = DEFAULT_SLIPPAGE_PCT
+    buy_charges: float = 0.0
+    sell_charges: float = 0.0
 
 
-def start_ns(db: AuditDB, source: str) -> int | None:
-    row = db.one("SELECT bar_ns FROM paper_events WHERE trade_id=? AND kind='START'", (f"start:{source}",))
-    return int(row["bar_ns"]) if row else None
+def track_paper_trade(
+    alert: Mapping[str, Any],
+    bars: Sequence[Mapping[str, Any]],
+    *,
+    costs: Mapping[str, Any] | None = None,
+    square_off: str = "15:15",
+) -> dict[str, Any] | None:
+    """Return one closed paper outcome, or ``None`` while entry/exit is pending.
 
+    Bars must be reconciled one-minute bars. Entry is considered only after the
+    signal candle has closed. Stops are checked before targets on an ambiguous
+    bar, matching the existing cost/fill convention.
+    """
 
-def process(db: AuditDB, source: str, symbol: str, m: Any, signal: np.ndarray, exit_cfg: Mapping[str, Any],
-            buy: float, sell: float) -> dict[str, int]:
-    """Advance the paper book of ``source`` on one lane ``m`` (LaneMarket-like) with a boolean ``signal``.
+    direction = str(alert.get("direction", "long")).casefold()
+    if direction not in {"long", "short"}:
+        raise ValueError("paper alert direction must be 'long' or 'short'")
+    signal_time = _timestamp(alert.get("bar_time"))
+    signal_close = signal_time + _timeframe_delta(str(alert.get("timeframe", "1m")))
+    ordered = sorted((_bar(row) for row in bars), key=lambda row: row["time"])
+    eligible = [row for row in ordered if row["time"] >= signal_close]
+    if not eligible:
+        return None
 
-    ``exit_cfg``: ``max_hold_bars``, optional ``stop_atr``, ``target_atr``. Long only (cash equity)."""
-    st = start_ns(db, source)
-    if st is None:
-        raise ValueError(f"{source} is not enrolled for paper trading (gplm paper enrol)")
-    n = len(m.close)
-    counts = {"signals": 0, "entries": 0, "exits": 0, "cancels": 0}
-    tf = m.timeframe
-    hold = int(exit_cfg["max_hold_bars"])
-    sa, ta = exit_cfg.get("stop_atr"), exit_cfg.get("target_atr")
-    # new signals (forward-only, completed bars, no overlap with an open trade of the same source/lane)
-    open_rows = db.q("SELECT trade_id FROM paper_events WHERE source=? AND symbol=? AND timeframe=? AND kind='SIGNAL' "
-                     "AND trade_id NOT IN (SELECT trade_id FROM paper_events WHERE kind IN ('EXIT','CANCEL'))",
-                     (source, symbol, tf))
-    busy = bool(open_rows)
-    for t in range(n):
-        if int(m.end_ns[t]) < st or not signal[t] or m.no_signal[t] or busy:
+    model = _paper_costs(costs or {}, _profile(alert, direction))
+    limit = _entry_limit(alert)
+    entry_bar: dict[str, Any] | None = None
+    entry_raw: float | None = None
+    for row in eligible:
+        if limit is None:
+            entry_bar, entry_raw = row, row["open"]
+            break
+        if direction == "long" and row["low"] <= limit:
+            entry_bar, entry_raw = row, min(row["open"], limit)
+            break
+        if direction == "short" and row["high"] >= limit:
+            entry_bar, entry_raw = row, max(row["open"], limit)
+            break
+    if entry_bar is None or entry_raw is None:
+        return None
+
+    entry_price = _adverse_fill(entry_raw, direction, entering=True, slippage=model.slippage)
+    stop = _optional_number(alert.get("stop"))
+    stop_is_trailing = False
+    target = _optional_number(alert.get("target"))
+    initial_stop = stop
+    trail_fraction = _trailing_fraction(alert)
+    high_water = entry_raw
+    low_water = entry_raw
+    exit_bar: dict[str, Any] | None = None
+    exit_raw: float | None = None
+    reason: str | None = None
+    configured_square_off = _square_off(alert, square_off)
+    ema20_exit = _ema20_exit_enabled(alert)
+
+    for row in ordered:
+        if row["time"] < entry_bar["time"]:
             continue
-        tid = "pt-" + sha({"s": source, "sym": symbol, "tf": tf, "bar": int(m.end_ns[t])})[:20]
-        atr = float(m.natr[t]) * float(m.close[t]) if math.isfinite(float(m.natr[t])) else None
-        if _ins(db, tid, "SIGNAL", symbol, tf, source, int(m.end_ns[t]), float(m.close[t]),
-                {"atr": atr, "max_hold_bars": hold, "stop_atr": sa, "target_atr": ta, "signal_index_hint": t}):
-            counts["signals"] += 1
-        busy = True
-    # advance every open trade of this lane
-    sig_rows = db.q("SELECT * FROM paper_events WHERE source=? AND symbol=? AND timeframe=? AND kind='SIGNAL'",
-                    (source, symbol, tf))
-    pos = {int(v): i for i, v in enumerate(np.asarray(m.end_ns))}
-    for s in sig_rows:
-        tid = s["trade_id"]
-        done = db.one("SELECT kind FROM paper_events WHERE trade_id=? AND kind IN ('EXIT','CANCEL')", (tid,))
-        if done:
-            continue
-        t = pos.get(int(s["bar_ns"]))
-        if t is None or t + 1 >= n:
-            continue  # signal bar not in this frame, or the entry bar has not completed yet
-        p = json.loads(s["payload_json"])
-        e = t + 1
-        if m.blocked[e] or (m.intraday and m.session_id[e] != m.session_id[t]):
-            if _ins(db, tid, "CANCEL", symbol, tf, source, int(m.end_ns[e]), None,
-                    {"reason": "next bar blocked" if m.blocked[e] else "next bar is another session (intraday)"}):
-                counts["cancels"] += 1
-            continue
-        entry = float(m.open[e])
-        if _ins(db, tid, "ENTRY", symbol, tf, source, int(m.end_ns[e]), entry, {"cost_buy": buy}):
-            counts["entries"] += 1
-        atr = p.get("atr")
-        stop = entry - p["stop_atr"] * atr if p.get("stop_atr") and atr else -math.inf
-        tgt = entry + p["target_atr"] * atr if p.get("target_atr") and atr else math.inf
-        last_bar = t + int(p["max_hold_bars"])
-        exit_px = why = ex = None
-        for j in range(e, min(n, last_bar + 1)):
-            if j > e and m.open[j] <= stop:
-                exit_px, why, ex = float(m.open[j]), "STOP_GAP", j
-            elif m.low[j] <= stop:
-                exit_px, why, ex = stop, "STOP", j
-            elif j > e and m.open[j] >= tgt:
-                exit_px, why, ex = float(m.open[j]), "TARGET_GAP", j
-            elif m.high[j] >= tgt:
-                exit_px, why, ex = tgt, "TARGET", j
-            elif m.intraday and j + 1 < n and m.session_id[j + 1] != m.session_id[j]:
-                exit_px, why, ex = float(m.close[j]), "SESSION_CLOSE", j
-            elif j == last_bar:
-                exit_px, why, ex = float(m.close[j]), "TIME", j
-            if exit_px is not None:
-                break
-        if exit_px is None:
-            continue
-        net = exit_px * (1 - sell) / (entry * (1 + buy)) - 1
-        if _ins(db, tid, "EXIT", symbol, tf, source, int(m.end_ns[ex]), exit_px,
-                {"reason": why, "entry": entry, "gross_return": exit_px / entry - 1, "net_return": net,
-                 "bars_held": ex - t, "cost_sell": sell}):
-            counts["exits"] += 1
-    return counts
+        high_water = max(high_water, row["high"])
+        low_water = min(low_water, row["low"])
+
+        hit = _protective_exit(
+            row, direction, stop, target,
+            stop_reason="TRAILING_STOP" if stop_is_trailing else "STOP",
+        )
+        if hit is not None:
+            exit_raw, reason = hit
+        else:
+            if reason is None and ema20_exit:
+                ema20 = _optional_number(row.get("ema20"))
+                if ema20 is not None and ((direction == "long" and row["close"] < ema20)
+                                          or (direction == "short" and row["close"] > ema20)):
+                    exit_raw, reason = row["close"], "EMA20_CLOSE"
+            if reason is None and configured_square_off is not None and row["time"].time() >= configured_square_off:
+                exit_raw, reason = row["close"], "SQUARE_OFF"
+            # A bar's completed high/low moves the trail for the next bar. This
+            # avoids inventing an intrabar order between its high and low.
+            if reason is None and trail_fraction is not None:
+                candidate = (high_water * (1.0 - trail_fraction) if direction == "long"
+                             else low_water * (1.0 + trail_fraction))
+                moved = stop is None or (candidate > stop if direction == "long" else candidate < stop)
+                stop = candidate if stop is None else (max(stop, candidate) if direction == "long" else min(stop, candidate))
+                stop_is_trailing = stop_is_trailing or moved
+        if reason is not None:
+            exit_bar = row
+            break
+
+    if exit_bar is None or exit_raw is None or reason is None:
+        return None
+
+    exit_price = _adverse_fill(exit_raw, direction, entering=False, slippage=model.slippage)
+    gross = ((exit_price / entry_price - 1.0) if direction == "long"
+             else (entry_price / exit_price - 1.0))
+    entry_charge = model.buy_charges if direction == "long" else model.sell_charges
+    exit_charge = model.sell_charges if direction == "long" else model.buy_charges
+    net = gross - entry_charge - exit_charge
+    mfe = ((high_water / entry_price - 1.0) if direction == "long"
+           else (entry_price / low_water - 1.0))
+    mae = ((low_water / entry_price - 1.0) if direction == "long"
+           else (entry_price / high_water - 1.0))
+    risk = None
+    if initial_stop is not None:
+        risk = ((entry_price - initial_stop) / entry_price if direction == "long"
+                else (initial_stop - entry_price) / entry_price)
+    key = str(alert.get("key") or _alert_key(alert))
+    strategy = str(alert.get("strategy", alert.get("strategy_id", "")))
+    version = str(alert.get("version", alert.get("strategy_version", "")))
+    state = str(alert.get("strategy_state", "Active"))
+    return {
+        "signal_key": key,
+        "strategy_id": strategy,
+        "strategy_version": version,
+        "strategy_state": state,
+        "symbol": str(alert.get("symbol", "")),
+        "direction": direction,
+        "entry_time": entry_bar["time"].isoformat(),
+        "entry_price": round(entry_price, 8),
+        "exit_time": exit_bar["time"].isoformat(),
+        "exit_price": round(exit_price, 8),
+        "exit_reason": reason,
+        "gross_return_pct": round(gross * 100.0, 8),
+        "net_return_pct": round(net * 100.0, 8),
+        "r_multiple": None if risk is None or risk <= 0 else round(net / risk, 8),
+        "mfe_pct": round(mfe * 100.0, 8),
+        "mae_pct": round(mae * 100.0, 8),
+        "fill_basis": "PAPER",
+    }
 
 
-def summary(db: AuditDB, source: str) -> dict[str, Any]:
-    rows = db.q("SELECT * FROM paper_events WHERE source=? ORDER BY seq", (source,))
-    exits = [json.loads(r["payload_json"]) | {"bar": r["bar_label"]} for r in rows if r["kind"] == "EXIT"]
-    nets = np.array([e["net_return"] for e in exits], float)
-    st = start_ns(db, source)
-    return {"source": source, "contract": PAPER_CONTRACT, "enrolled": st is not None,
-            "start": ns_label(st) if st else None,
-            "signals": sum(r["kind"] == "SIGNAL" for r in rows), "closed": len(exits),
-            "cancelled": sum(r["kind"] == "CANCEL" for r in rows),
-            "open": sum(r["kind"] == "ENTRY" for r in rows) - len(exits),
-            "mean_net": round(float(nets.mean()), 6) if nets.size else None,
-            "win_rate": round(float((nets > 0).mean()), 4) if nets.size else None,
-            "worst": round(float(nets.min()), 6) if nets.size else None,
-            "first_exit": exits[0]["bar"] if exits else None, "last_exit": exits[-1]["bar"] if exits else None,
-            "fill_basis": "PAPER (simulated forward fills)",
-            "evidence_ref": f"paper:{source}:{len(exits)}" if exits else None}
+def run_paper_tracker(
+    event_log: EventLog,
+    *,
+    costs: Mapping[str, Any] | None = None,
+    square_off: str = "15:15",
+) -> int:
+    """Track all logged alerts against logged bars and append new closed outcomes."""
+
+    alerts: dict[str, dict[str, Any]] = {}
+    bars: dict[tuple[str, str], dict[str, Any]] = {}
+    for event in event_log.tail(0):
+        if event.kind == "alert":
+            payload = event.payload.get("payload")
+            if isinstance(payload, Mapping):
+                item = dict(payload)
+                item.setdefault("key", event.payload.get("key"))
+                alerts[str(item["key"])] = item
+        elif event.kind in {"bar", "bar_correction"}:
+            payload = event.payload.get("bar" if event.kind == "bar" else "after")
+            if isinstance(payload, Mapping):
+                symbol = str(payload.get("symbol", payload.get("s", "")))
+                minute = str(payload.get("minute_start", payload.get("t", "")))
+                bars[(symbol, minute)] = dict(payload)
+
+    written = 0
+    by_symbol: dict[str, list[dict[str, Any]]] = {}
+    for (symbol, _minute), row in bars.items():
+        by_symbol.setdefault(symbol, []).append(row)
+    for key, alert in alerts.items():
+        outcome = track_paper_trade(
+            alert, by_symbol.get(str(alert.get("symbol", "")), ()), costs=costs, square_off=square_off
+        )
+        if outcome is not None and event_log.append_outcome(key, outcome) is not None:
+            written += 1
+    return written
 
 
-def paper_gate(db: AuditDB, source: str, min_trades: int) -> list[str]:
-    """Reasons the paper evidence is insufficient (empty list = sufficient)."""
-    s = summary(db, source)
-    if not s["enrolled"]:
-        return [f"{source} was never enrolled for paper trading"]
-    if s["closed"] < min_trades:
-        return [f"{source} has {s['closed']} closed paper trades; {min_trades} required"]
-    return []
+def _paper_costs(config: Mapping[str, Any], profile: str) -> PaperCosts:
+    schedule = config.get("schedule")
+    if isinstance(schedule, Mapping) and schedule.get("enabled", True):
+        errors = validate_schedule(schedule)
+        if errors:
+            raise ValueError("; ".join(errors))
+        slip_bps, _bucket = slippage_bps(schedule, None)
+        notional = float(schedule["assumed_order_value_inr"])
+        buy = leg(schedule, profile, "BUY", notional, 0.0)
+        sell = leg(schedule, profile, "SELL", notional, 0.0)
+        return PaperCosts(slip_bps / 10_000.0, buy.total / notional, sell.total / notional)
+
+    flat = config.get(profile, config)
+    if not isinstance(flat, Mapping):
+        flat = {}
+    if "slippage_pct" in flat:
+        slippage = float(flat["slippage_pct"]) / 100.0
+    elif "slippage_bps" in flat:
+        slippage = float(flat["slippage_bps"]) / 10_000.0
+    else:
+        slippage = DEFAULT_SLIPPAGE_PCT
+    commission = float(flat.get("commission_bps", 0.0)) / 10_000.0
+    buy = commission + float(flat.get("buy_statutory_bps", 0.0)) / 10_000.0
+    sell = commission + float(flat.get("sell_statutory_bps", 0.0)) / 10_000.0
+    return PaperCosts(slippage, buy, sell)
 
 
-__all__ = ["PAPER_CONTRACT", "enrol", "paper_gate", "process", "start_ns", "summary"]
+def _bar(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "time": _timestamp(row.get("minute_start", row.get("t"))),
+        "open": float(row.get("open", row.get("o"))),
+        "high": float(row.get("high", row.get("h"))),
+        "low": float(row.get("low", row.get("l"))),
+        "close": float(row.get("close", row.get("c"))),
+        "ema20": row.get("ema20"),
+    }
+
+
+def _protective_exit(
+    row: Mapping[str, Any], direction: str, stop: float | None, target: float | None,
+    *, stop_reason: str = "STOP",
+) -> tuple[float, str] | None:
+    stopped = _stop_exit(row, direction, stop, stop_reason)
+    if stopped is not None:
+        return stopped
+    if target is None:
+        return None
+    if direction == "long":
+        if row["open"] >= target:
+            return float(row["open"]), "TARGET_GAP"
+        if row["high"] >= target:
+            return target, "TARGET"
+    else:
+        if row["open"] <= target:
+            return float(row["open"]), "TARGET_GAP"
+        if row["low"] <= target:
+            return target, "TARGET"
+    return None
+
+
+def _stop_exit(
+    row: Mapping[str, Any], direction: str, stop: float | None, reason: str
+) -> tuple[float, str] | None:
+    if stop is None:
+        return None
+    if direction == "long":
+        if row["open"] <= stop:
+            return float(row["open"]), f"{reason}_GAP"
+        if row["low"] <= stop:
+            return stop, reason
+    else:
+        if row["open"] >= stop:
+            return float(row["open"]), f"{reason}_GAP"
+        if row["high"] >= stop:
+            return stop, reason
+    return None
+
+
+def _adverse_fill(price: float, direction: str, *, entering: bool, slippage: float) -> float:
+    buying = (direction == "long") == entering
+    return price * (1.0 + slippage if buying else 1.0 - slippage)
+
+
+def _entry_limit(alert: Mapping[str, Any]) -> float | None:
+    kind = str(alert.get("entry_type", alert.get("entry_kind", ""))).casefold()
+    pending = str(alert.get("state", "")).upper() == "PENDING_ENTRY"
+    if kind != "limit" and not pending:
+        return None
+    return _optional_number(alert.get("limit_price", alert.get("entry", alert.get("reference_entry"))))
+
+
+def _trailing_fraction(alert: Mapping[str, Any]) -> float | None:
+    exit_rule = alert.get("exit") if isinstance(alert.get("exit"), Mapping) else {}
+    value = alert.get("trailing_stop_pct", exit_rule.get("trailing_stop_pct", exit_rule.get("trail_pct")))
+    number = _optional_number(value)
+    if number is None:
+        return None
+    return number / 100.0 if number >= 1.0 else number
+
+
+def _ema20_exit_enabled(alert: Mapping[str, Any]) -> bool:
+    exit_rule = alert.get("exit")
+    if isinstance(exit_rule, Mapping):
+        return bool(exit_rule.get("ema20_close") or exit_rule.get("ema20_close_exit"))
+    return bool(alert.get("ema20_close_exit"))
+
+
+def _square_off(alert: Mapping[str, Any], default: str) -> time | None:
+    exit_rule = alert.get("exit") if isinstance(alert.get("exit"), Mapping) else {}
+    value = alert.get("square_off", exit_rule.get("square_off"))
+    intraday = bool(alert.get("intraday")) or str(alert.get("direction", "long")).casefold() == "short"
+    if value is None and not intraday:
+        return None
+    return time.fromisoformat(str(value or default))
+
+
+def _profile(alert: Mapping[str, Any], direction: str) -> str:
+    return str(alert.get("cost_profile") or ("intraday" if direction == "short" or alert.get("intraday") else "delivery"))
+
+
+def _timestamp(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def _timeframe_delta(value: str) -> timedelta:
+    unit = value[-1:].casefold()
+    number = int(value[:-1])
+    if unit == "m":
+        return timedelta(minutes=number)
+    if unit == "h":
+        return timedelta(hours=number)
+    if unit == "d":
+        return timedelta(days=number)
+    raise ValueError(f"unsupported paper timeframe: {value!r}")
+
+
+def _optional_number(value: Any) -> float | None:
+    if value is None:
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _alert_key(alert: Mapping[str, Any]) -> str:
+    return "|".join(str(alert.get(name, "")) for name in ("strategy", "version", "symbol", "timeframe", "bar_time"))
+
+
+__all__ = ["DEFAULT_SLIPPAGE_PCT", "PaperCosts", "run_paper_tracker", "track_paper_trade"]
