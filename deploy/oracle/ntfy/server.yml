@@ -1,0 +1,12 @@
+base-url: "https://130-210-5-183.sslip.io"
+behind-proxy: true
+listen-http: "127.0.0.1:2586"
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "12h"
+attachment-cache-dir: "/var/cache/ntfy/attachments"
+attachment-total-size-limit: "100M"
+attachment-file-size-limit: "10M"
+attachment-expiry-duration: "1h"
+

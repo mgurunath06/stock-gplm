@@ -1074,6 +1074,11 @@ class Lab:
         n["ts"] = n.get("ts") or now_ist().strftime("%H:%M:%S")
         self.notes.append(n)
         del self.notes[:-400]
+        # S19: phone push through the ntfy relay on Oracle. main() attaches the notifier; tests and embedded labs
+        # have none. Catch-up notes (replayed after a restart) never push; the notifier repeats the Shadow guard.
+        notifier = getattr(self, "ntfy", None)
+        if notifier is not None and not data.get("catch_up"):
+            notifier.publish(n)
         self.log("NOTE", {k: n[k] for k in ("kind", "symbol", "title", "body", "action", "key")},
                  publish=not (n.get("data") or {}).get("owner_only"))  # owner-only notes never stream to viewers
 
@@ -2309,6 +2314,8 @@ def main() -> None:
     day = a.date or now_ist().date().isoformat()
     lab = Lab(day, Path(a.out) / day, a.stale_after, [Path(p) for p in a.library], default_syms,
               strategy_home=Path(a.strategy_home), live=st.section("live"))
+    from .notify_ntfy import NtfyNotifier
+    lab.ntfy = NtfyNotifier()  # reads GPLM_NTFY_URL/TOKEN or %APPDATA%\\stock-gplm\\ntfy.env; skips when missing
     syms = list(lab.signal_symbols)
     print(f"live lab {a.date}: {len(lab.strats)} strategies ({'/'.join(TFS)}; long/short = paper alerts)")
     from .cloud_link import CloudSync, Stream

@@ -41,11 +41,12 @@
 | S15 | 2026-11-29 | 5337fe1 | Oracle collector on the Shoonya WebSocket (touchline): every tick to append-only raw-ticks.jsonl, completed minutes to append-only raw-bars.jsonl, reconnect gap events; never writes bars.jsonl; 2 tests pass. Deploy only together with S16 | Pass (no fixes; Claude checked start_websocket/subscribe signatures against the NorenRestApiPy installed on Oracle) |
 | S16 | 2026-11-29 | 364deae | reconcile.py is the sole writer of bars.jsonl (append-only, correction lines, source/retrieved_at/patch_reason); REST only for gap, stale, suspicious and an EOD sample within a shared token bucket; PC Stream reads only bars.jsonl, newest line per symbol/minute; 4 tests pass | Pass after 1 Claude fix (live lab appended a correction as a second bar for the same minute; it now replaces the minute in place) |
 | S17 | 2026-11-29 | c1c0ef9 | systemd units (collector, reconciler, market target, calendar gate, 08:30 IST timer); gate handles holidays, trading days, Muhurat hours, missing calendar, Dec reminder; NSE 2026 calendar updated; 7 tests pass; install steps in docs/rebuild/deploy/phase1-oracle-S15-S17.md | Pass after 1 Claude fix (Codex removed the 15 Jan 2026 holiday; NSE did declare it, circular CD72233, so it is restored) |
-| S18 | 2026-11-29 | this commit | readiness.py: SERVICE_UP, AUTHENTICATED, SUBSCRIBED by 08:45 and FIRST_DATA_RECEIVED by 09:16 on trading days (S17 calendar), auth failure red at once with needs_owner and not cleared by a restart; readiness.json + events; alert hook for S19; 7 tests pass | Pass after 1 Claude addition (collector exits 78 on a rejected/missing session and the unit has RestartPreventExitStatus=78, so systemd never restart-loops an auth failure) |
+| S18 | 2026-11-29 | 93e97b4 | readiness.py: SERVICE_UP, AUTHENTICATED, SUBSCRIBED by 08:45 and FIRST_DATA_RECEIVED by 09:16 on trading days (S17 calendar), auth failure red at once with needs_owner and not cleared by a restart; readiness.json + events; alert hook for S19; 7 tests pass | Pass after 1 Claude addition (collector exits 78 on a rejected/missing session and the unit has RestartPreventExitStatus=78, so systemd never restart-loops an auth failure) |
+| S19 | 2026-11-29 | this commit | ntfy relay: deploy/oracle/ntfy (deny-all server, pc write / phone read tokens, Caddy HTTPS on 130-210-5-183.sslip.io, install.sh, README); notify_ntfy.py non-blocking Bearer publisher with Shadow guard and retries; live_lab pushes Active, non-catch-up notes; 8 tests pass | Pass after 2 Claude fixes (wired into Lab.add_note with catch-up notes not pushed; README firewall steps corrected for this Oracle image, which uses iptables, not UFW) |
 
 ## Next session
 
-S19
+S20
 
 ## Open issues
 
