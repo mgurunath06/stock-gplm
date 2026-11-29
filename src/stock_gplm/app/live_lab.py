@@ -40,7 +40,9 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 from . import notify as NT
 from . import strategy_dsl as dsl
+from .strategy_engine import EntryExitEvaluation, evaluate_entry_exit, exit_for
 from .strategy_library import StrategyLibrary
+from ..m54.backtest import LaneMarket
 
 IST = ZoneInfo("Asia/Kolkata")
 HOST = "sne-cloud"
@@ -242,33 +244,6 @@ def explain_setup(st: dict[str, Any], prof: dict[str, Any], changes: list[dict[s
         return json.loads(r.read())["message"]["content"].strip()
 
 
-def past_trades(m: np.ndarray, o: np.ndarray, h: np.ndarray, lo: np.ndarray, c: np.ndarray, atr: np.ndarray,
-                stop_atr: float | None, target_atr: float | None, hold: int) -> list[float]:
-    """Replay a strategy's earlier rising-edge signals on this frame with its own exit (stop/target/time).
-    Entry at the signal bar's close; excludes the current bar; returns % returns of completed trades."""
-    out = []
-    edges = np.flatnonzero(m[1:-1] & ~m[:-2]) + 1
-    for i in edges:
-        if not np.isfinite(atr[i]):
-            continue
-        e = c[i]
-        sp = e - stop_atr * atr[i] if stop_atr else None
-        tp = e + target_atr * atr[i] if target_atr else None
-        end = i + hold
-        if end >= len(c) - 1:
-            continue  # trade would still be running: not evidence yet
-        r = None
-        for j in range(i + 1, end + 1):
-            if sp is not None and lo[j] <= sp:
-                r = sp / e - 1
-                break
-            if tp is not None and h[j] >= tp:
-                r = tp / e - 1
-                break
-        out.append((r if r is not None else c[end] / e - 1) * 100)
-    return out
-
-
 def confidence(trades: Sequence[float], conflict: bool) -> dict[str, Any]:
     """PRD §7 rule (opportunity.py): HIGH n>=200 & Wilson90 lower>0.55; MEDIUM n>=60 & lower>0.50; else LOW;
     one level down when signals conflict."""
@@ -283,12 +258,6 @@ def confidence(trades: Sequence[float], conflict: bool) -> dict[str, Any]:
         lab = "MEDIUM" if lab == "HIGH" else "LOW"
     return {"label": lab, "n": n, "p": round(p, 3), "p_lo": round(p_lo, 3), "avg": round(float(np.mean(trades)), 3),
             "conflict": conflict}
-
-
-def atr14(h: np.ndarray, lo: np.ndarray, c: np.ndarray) -> float:
-    pc = np.concatenate([[c[0]], c[:-1]])
-    tr = np.maximum(h - lo, np.maximum(abs(h - pc), abs(lo - pc)))
-    return float(pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1]) if len(tr) else float("nan")
 
 
 def load_strats(roots: list[Path], strategy_home: Path) -> tuple[list[dict[str, Any]], Any]:
@@ -308,18 +277,79 @@ def load_strats(roots: list[Path], strategy_home: Path) -> tuple[list[dict[str, 
         needs = dsl.requirements(s.entry_node)
         if needs["features"]:
             continue
-        node = dsl.substitute(s.entry_node, s.defaults()) if s.defaults() else s.entry_node
-        ex = s.doc.get("exit") or {}
-        tags = set(s.doc.get("tags") or [])
-        strats.append({"id": sid, "name": s.doc.get("name") or sid, "tfs": set(s.timeframes) & SIGNAL_TFS,
-                       "node": node, "stop_atr": ex.get("stop_atr"), "target_atr": ex.get("target_atr"),
-                       "max_hold": int(ex.get("max_hold_bars") or 12), "apply": s.applies,
-                       "dir": s.direction, "exit": ex, "needs": needs,
-                       "source": "AGENT" if "agent:e6ea14173327" in tags else "ORIGINAL",
-                       "evidence": s.doc.get("evidence") or {},
-                       "reason": s.doc.get("description") or s.doc.get("name") or sid,
-                       "rule": str(s.doc.get("entry") or "")})
+        strats.append(live_strategy(s, needs))
     return [s for s in strats if s["tfs"]], lib
+
+
+def live_strategy(definition: Any, needs: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Adapt a loaded StrategyDef without creating a second strategy model."""
+    defaults = definition.defaults()
+    ex = definition.doc.get("exit") or {}
+    tags = set(definition.doc.get("tags") or [])
+    return {"id": definition.id, "name": definition.doc.get("name") or definition.id,
+            "tfs": set(definition.timeframes) & SIGNAL_TFS,
+            "node": dsl.substitute(definition.entry_node, defaults) if defaults else definition.entry_node,
+            "definition": definition, "params": defaults,
+            "stop_atr": ex.get("stop_atr"), "target_atr": ex.get("target_atr"),
+            "max_hold": int(ex.get("max_hold_bars") or 12), "apply": definition.applies,
+            "dir": definition.direction, "exit": ex,
+            "needs": needs if needs is not None else dsl.requirements(definition.entry_node),
+            "source": "AGENT" if "agent:e6ea14173327" in tags else "ORIGINAL",
+            "evidence": definition.doc.get("evidence") or {},
+            "reason": definition.doc.get("description") or definition.doc.get("name") or definition.id,
+            "rule": str(definition.doc.get("entry") or "")}
+
+
+def _definition_for(strategy: dict[str, Any]) -> Any:
+    """Build (once) a StrategyDef for a plain live strategy dict that has none, so every live path still goes
+    through the shared evaluator. Live loading always supplies the definition; this serves embedded/test dicts."""
+    from .strategy_library import StrategyDef, normalize, validate
+    doc = normalize({"id": strategy["id"], "name": strategy.get("name") or strategy["id"], "origin": "USER_DEFINED",
+                     "direction": strategy.get("dir", "long"), "entry": dsl.unparse(strategy["node"]),
+                     "exit": strategy.get("exit") or {"max_hold_bars": int(strategy.get("max_hold") or 12)},
+                     "applicability": {"symbols": "*", "timeframes": sorted(strategy.get("tfs") or [])}})
+    entry_node, exit_node, needs = validate(doc)
+    definition = StrategyDef(doc, "", "", entry_node, exit_node, needs=needs)
+    strategy["definition"] = definition
+    strategy.setdefault("params", definition.defaults())
+    return definition
+
+
+def evaluate_strategy_frame(strategy: dict[str, Any], frame: pd.DataFrame, ctx: dsl.Context,
+                            symbol: str, timeframe: str) -> EntryExitEvaluation:
+    """Run one strategy on completed candles through the research evaluator.
+
+    This is the only live/stored entry-and-exit path.  The caller is responsible
+    for supplying completed candles; Live Lab's two callers do that before this
+    function is reached.
+    """
+    n = len(frame)
+    sessions = frame["session"].astype(str).to_numpy()
+    session_id = pd.factorize(sessions, sort=True)[0].astype(np.int64) + 1
+    close = frame["close"].to_numpy(dtype=float)
+    high = frame["high"].to_numpy(dtype=float)
+    low = frame["low"].to_numpy(dtype=float)
+    pc = np.r_[close[0], close[:-1]] if n else np.zeros(0, dtype=float)
+    tr = np.maximum(high - low, np.maximum(np.abs(high - pc), np.abs(low - pc)))
+    atr = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy() if n else tr
+    if "end_ns" in frame:
+        end_ns = frame["end_ns"].to_numpy(dtype=np.int64)
+    else:
+        stamp = pd.to_datetime(frame["session"]) + pd.Timedelta(hours=15, minutes=30)
+        end_ns = stamp.dt.tz_localize(IST).astype("int64").to_numpy()
+    intraday = timeframe in TFS
+    market = LaneMarket(
+        timeframe, sessions, session_id, end_ns,
+        frame["open"].to_numpy(dtype=float), high, low, close,
+        frame["volume"].to_numpy(dtype=float),
+        np.divide(atr, close, out=np.full(n, np.nan), where=close != 0),
+        np.zeros(n, dtype=bool), np.zeros(n, dtype=bool), intraday,
+        98_550.0 if intraday else 252.0,
+    )
+    definition = strategy.get("definition") or _definition_for(strategy)
+    policy = exit_for(definition.doc["exit"], symbol, timeframe, definition.id)
+    return evaluate_entry_exit(definition, ctx, market, (0, n), 0.0, 0.0,
+                               strategy.get("params") or definition.defaults(), exit_policy=policy, open_end=True)
 
 
 def daily_frame(raw: pd.DataFrame) -> pd.DataFrame:
@@ -403,44 +433,6 @@ def completed_week_frame(daily: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def signal_levels(s: dict[str, Any], f: pd.DataFrame, i: int, entry: float) -> tuple[float | None, float | None]:
-    """Reference stop/target from the strategy's frozen exit, using only bars known at signal ``i``."""
-    from .strategy_engine import swing_level, swing_level_k
-    ex = s.get("exit") or {}
-    short = s["dir"] == "short"
-    sign = -1.0 if short else 1.0
-    stop = target = None
-    h, lo, c = (f[k].to_numpy(float) for k in ("high", "low", "close"))
-    if ex.get("stop_atr") or ex.get("target_atr"):
-        pc = np.concatenate([[c[0]], c[:-1]])
-        tr = np.maximum(h - lo, np.maximum(abs(h - pc), abs(lo - pc)))
-        atr = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy()[i]
-        if np.isfinite(atr):
-            if ex.get("stop_atr"):
-                stop = entry - sign * float(ex["stop_atr"]) * atr
-            if ex.get("target_atr"):
-                target = entry + sign * float(ex["target_atr"]) * atr
-    sw = ex.get("swing_stop")
-    if sw:
-        strength, lookback = int(sw.get("strength", 2)), int(sw.get("lookback", 20))
-        level = (swing_level(lo, h, i, entry, short, lookback) if strength == 2 else
-                 swing_level_k(lo, h, i, entry, short, lookback, strength))
-        max_risk = sw.get("max_swing_pct")
-        if level is not None and max_risk is not None and abs(entry - level) / entry > float(max_risk):
-            candle_level = float(h[i] if short else lo[i])
-            level = candle_level if (candle_level > entry if short else candle_level < entry) else None
-        if level is not None:
-            buffer, rr = float(sw.get("buffer", 0.002)), float(sw.get("rr", 2.0))
-            stop = level * (1 + buffer) if short else level * (1 - buffer)
-            target = entry - rr * (stop - entry) if short else entry + rr * (entry - stop)
-    if ex.get("stop_pct"):
-        stop = entry * (1 + float(ex["stop_pct"])) if short else entry * (1 - float(ex["stop_pct"]))
-    if ex.get("target_pct"):
-        target = entry * (1 - float(ex["target_pct"])) if short else entry * (1 + float(ex["target_pct"]))
-    return (round(float(stop), 2) if stop is not None and np.isfinite(stop) else None,
-            round(float(target), 2) if target is not None and np.isfinite(target) else None)
-
-
 def build_frame(bars: list[dict[str, Any]], k: int, day: str) -> pd.DataFrame:
     """1m bars {t,o,h,l,c,v} -> k-minute session buckets; bars of sessions before `day` count as complete."""
     df = pd.DataFrame(bars)
@@ -508,7 +500,7 @@ def group_rows(alerts: list[dict[str, Any]], setups: dict[str, dict[str, Any]],
 
 class Lab:
     def __init__(self, day: str, out: Path, stale_after: int, roots: list[Path],
-                 signal_symbols: list[str] | None = None, *, strategy_home: Path):
+                 signal_symbols: list[str] | None = None, *, strategy_home: Path | None = None):
         self.day, self.out, self.stale_after = day, out, stale_after
         self.remote = f"~/gplm-live/data/{day}"
         self.lock = threading.RLock()
@@ -569,7 +561,9 @@ class Lab:
         if self.events_path.exists():  # a restart rebuilds alerts by replay; keep the old log, never append twice
             self.events_path.rename(out / f"events-{now_ist():%H%M%S}.jsonl")
         live_roots = [root for root in roots if root.name.casefold() != "parked"]
-        self.strats, inventory = load_strats(live_roots, strategy_home)
+        # main() always passes the real home; without one (tests, embedding) no strategy reads as Active, which is
+        # the safe direction: nothing alerts rather than an unvetted strategy alerting.
+        self.strats, inventory = load_strats(live_roots, strategy_home or (out / "_no-strategy-home"))
         self.strategy_deployment: dict[str, Any] = {
             "defined_expanded": len(inventory.strategies),
             "deployed": len(self.strats),
@@ -798,27 +792,25 @@ class Lab:
             first_time = (sym, tf) not in self.evaluated_until
             self.evaluated_until[(sym, tf)] = last
             ctx = self.strategy_context(sym, tf, f, live=True)
-            a = atr14(f["high"].to_numpy(float), f["low"].to_numpy(float), f["close"].to_numpy(float))
             close = float(f["close"].iloc[-1])
             firing = bearish = applicable = 0
             added: list[dict[str, Any]] = []
-            masks: dict[str, tuple[np.ndarray, dict[str, Any]]] = {}
+            masks: dict[str, tuple[np.ndarray, dict[str, Any], EntryExitEvaluation]] = {}
             bear_rising = 0
             for s in self.strats:
                 if tf not in s["tfs"] or not s["apply"](sym, tf):
                     continue
                 applicable += s["dir"] == "long"
                 try:
-                    m = dsl.evaluate(s["node"], ctx)
-                    m = dsl._bool(ctx, m)
+                    evaluated = evaluate_strategy_frame(s, f, ctx, sym, tf)
+                    m = evaluated.signals
                 except Exception as exc:
                     self.record_strategy_error(s, sym, tf, exc)
                     continue
-                if not (len(m) >= 2 and m[-1]):
-                    continue
-                rising = not (m[-2] or first_time or f["session"].iloc[-1] != self.day)
+                current = bool(len(m) >= 2 and m[-1])
+                rising = current and not (m[-2] or first_time or f["session"].iloc[-1] != self.day)
                 if s["dir"] == "short":
-                    bearish += 1
+                    bearish += int(current)
                     if rising:
                         bear_rising += 1
                         self.bear_events.append({"symbol": sym, "tf": tf, "bar": last, "strategy": s["id"],
@@ -826,21 +818,60 @@ class Lab:
                                                  "created": now_ist().strftime("%H:%M:%S")})
                         self.log("BEARISH", self.bear_events[-1])
                     continue
-                firing += 1
-                if not rising:
-                    continue  # only rising edges on today's bars create alerts
-                masks[s["id"]] = (m, s)
-                if any(x["strategy"] == s["id"] and x["symbol"] == sym and x["tf"] == tf and x["state"] == "OPEN"
-                       for x in self.alerts):
+                firing += int(current)
+                masks[s["id"]] = (m, s, evaluated)
+                if first_time:
                     continue
-                stop = close - s["stop_atr"] * a if s["stop_atr"] and np.isfinite(a) else None
-                tgt = close + s["target_atr"] * a if s["target_atr"] and np.isfinite(a) else None
-                self.add_alert({"symbol": sym, "tf": tf, "strategy": s["id"], "name": s["name"], "bar": last,
-                                "entry": round(close, 2), "stop": round(stop, 2) if stop else None,
-                                "target": round(tgt, 2) if tgt else None, "max_hold_min": s["max_hold"] * k,
-                                "atr": round(a, 2) if np.isfinite(a) else None,
-                                "state": "OPEN", "catch_up": catch_up, "mode": "PAPER/TEST"})
-                added.append(self.alerts[-1])
+                for trade in evaluated.trades:
+                    signal_i = int(trade["signal_t"])
+                    if signal_i < 1 or not (m[signal_i] and not m[signal_i - 1]):
+                        continue
+                    bar_label = str(f["label"].iloc[signal_i])
+                    alert_id = f"{sym}|{tf}|{s['id']}|{bar_label}"
+                    alert = next((row for row in self.alerts if row.get("id") == alert_id), None)
+                    reason = str(trade["exit_reason"])
+                    stop = trade.get("stop")
+                    target = trade.get("target")
+                    pending = reason == "PENDING_ENTRY"
+                    entry = trade.get("entry_price")
+                    reference_entry = float(trade.get("reference_entry", f["close"].iloc[signal_i]))
+                    if alert is None:
+                        self.add_alert({"symbol": sym, "tf": tf, "strategy": s["id"], "name": s["name"],
+                                        "bar": bar_label, "entry": round(float(entry), 2) if entry is not None else None,
+                                        "reference_entry": round(reference_entry, 2),
+                                        "stop": round(stop, 2) if stop is not None else None,
+                                        "target": round(target, 2) if target is not None else None,
+                                        "max_hold_min": s["max_hold"] * k, "atr": None,
+                                        "state": "PENDING_ENTRY" if pending else "OPEN",
+                                        "levels_reference": pending,
+                                        "catch_up": catch_up, "mode": "PAPER/TEST"})
+                        alert = self.alerts[-1]
+                        if not pending:
+                            added.append(alert)
+                    elif not pending and alert["state"] == "PENDING_ENTRY":
+                        alert.update(entry=round(float(entry), 2), stop=round(stop, 2) if stop is not None else None,
+                                     target=round(target, 2) if target is not None else None, state="OPEN",
+                                     levels_reference=False)
+                        added.append(alert)
+                        self.log("ENTRY", alert)
+                    if not pending and entry is not None:
+                        alert.update(last=round(float(trade["exit_price"]), 2),
+                                     pnl_pct=round(float(trade["gross_return"]) * 100, 2),
+                                     mfe_pct=round(float(trade["mfe"]) * 100, 2),
+                                     mae_pct=round(float(trade["mae"]) * 100, 2))
+                    if reason not in {"OPEN_END", "PENDING_ENTRY"} and alert["state"] == "OPEN":
+                        exit_px = float(trade["exit_price"])
+                        state = ("STOP_HIT" if reason.startswith("STOP") else
+                                 "TARGET_HIT" if reason.startswith("TARGET") else
+                                 "TIME_EXIT" if reason == "TIME" else
+                                 "EOD_EXIT" if reason == "SESSION_CLOSE" else reason)
+                        alert.update(state=state, exit_reason=reason, exit=exit_px,
+                                     closed=str(f["label"].iloc[int(trade["exit_index"])])[11:16],
+                                     last=exit_px,
+                                     pnl_pct=round(float(trade["gross_return"]) * 100, 2),
+                                     mfe_pct=round(float(trade["mfe"]) * 100, 2),
+                                     mae_pct=round(float(trade["mae"]) * 100, 2))
+                        self.log("EXIT", alert)
             self.signals[sym][tf] = firing
             self.bear[sym][tf] = bearish
             ts = now_ist().strftime("%H:%M:%S")
@@ -850,20 +881,15 @@ class Lab:
                             and c["status"] == "CONFIRMED"), None)
                 ctx = {"week": prof.get("label"), "change": f"{chg['phrase']} since {chg['since']}" if chg else None,
                        "bear": bearish}
-                H, L_, C_ = (f[x].to_numpy(float) for x in ("high", "low", "close"))
-                pc = np.concatenate([[C_[0]], C_[:-1]])
-                tr = np.maximum(H - L_, np.maximum(abs(H - pc), abs(L_ - pc)))
-                atr_s = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
                 trades: list[float] = []
                 for a_ in added:
-                    mm, sd = masks.get(a_["strategy"], (None, None))
-                    if mm is not None:
-                        trades += past_trades(mm, f["open"].to_numpy(float), H, L_, C_, atr_s, sd["stop_atr"],
-                                              sd["target_atr"], sd["max_hold"])
+                    _, _, evaluated = masks[a_["strategy"]]
+                    trades += [float(trade["net_return"]) * 100 for trade in evaluated.trades
+                               if trade["exit_reason"] not in {"OPEN_END", "PENDING_ENTRY"}]
                 live = confidence(trades, conflict=bearish > 0)
                 live["sessions"] = int(f["session"].nunique())
                 rrs = [sd_["target_atr"] / sd_["stop_atr"] for a_ in added
-                       if (sd_ := (masks.get(a_["strategy"]) or (None, None))[1]) and sd_.get("stop_atr")
+                       if (sd_ := (masks.get(a_["strategy"]) or (None, None, None))[1]) and sd_.get("stop_atr")
                        and sd_.get("target_atr")]
                 ev = self.evidence.lookup([a_["strategy"] for a_ in added], sym, tf,
                                           min(rrs) if rrs else None, bearish > 0) if self.evidence else None
@@ -889,39 +915,19 @@ class Lab:
     def add_alert(self, a: dict[str, Any]) -> None:
         a["id"] = f"{a['symbol']}|{a['tf']}|{a['strategy']}|{a['bar']}"
         a["group"] = f"{a['symbol']}|{a['tf']}|{a['bar']}"
-        # tracking starts with the first minute AFTER the signal bar closes (entry = that bar's close)
+        # Tracking starts after the signal bar; a pending alert has only a signal-close reference entry.
         a["after"] = (datetime.fromisoformat(a["bar"].replace(" ", "T")) + timedelta(minutes=TFS[a["tf"]])
                       ).strftime("%Y-%m-%dT%H:%M")
         a["created"] = now_ist().strftime("%H:%M:%S")
-        a.update(last=a["entry"], pnl_pct=0.0, mfe_pct=0.0, mae_pct=0.0, closed=None, exit=None)
+        a.update(last=a["entry"] if a["entry"] is not None else a.get("reference_entry"),
+                 pnl_pct=0.0, mfe_pct=0.0, mae_pct=0.0, closed=None, exit=None)
         self.alerts.append(a)
         self.log("ALERT", a)
 
     def advance(self, bar: dict[str, Any]) -> None:
         sym = bar["s"]
-        for a in self.alerts:
-            if a["symbol"] != sym or a["state"] != "OPEN":
-                continue
-            if bar["t"] < a["after"]:
-                continue
-            e = a["entry"]
-            a["last"] = bar["c"]
-            a["mfe_pct"] = round(max(a["mfe_pct"], (bar["h"] / e - 1) * 100), 2)
-            a["mae_pct"] = round(min(a["mae_pct"], (bar["l"] / e - 1) * 100), 2)
-            exit_px, why = None, None
-            if a["stop"] and bar["l"] <= a["stop"]:
-                exit_px, why = a["stop"], "STOP_HIT"
-            elif a["target"] and bar["h"] >= a["target"]:
-                exit_px, why = a["target"], "TARGET_HIT"
-            elif (datetime.fromisoformat(bar["t"]) - datetime.fromisoformat(a["bar"].replace(" ", "T"))) \
-                    >= timedelta(minutes=a["max_hold_min"] + TFS[a["tf"]]):
-                exit_px, why = bar["c"], "TIME_EXIT"
-            elif bar["t"].endswith("15:29"):
-                exit_px, why = bar["c"], "EOD_EXIT"
-            a["pnl_pct"] = round(((exit_px or bar["c"]) / e - 1) * 100, 2)
-            if why:
-                a.update(state=why, exit=exit_px, closed=bar["t"][11:16])
-                self.log("EXIT", a)
+        # Strategy alerts are reconciled from completed strategy candles by
+        # evaluate(); raw one-minute bars must not run a second exit model.
         # setup-level outcome on the setup's own (median) levels: one notification per setup
         for st in self.setups.values():
             if st["symbol"] != sym or st["state"] != "OPEN":
@@ -1159,7 +1165,7 @@ class Lab:
         pnl = []
         for a in self.alerts:
             st[a["state"]] += 1
-            if a["state"] != "OPEN":
+            if a["state"] not in {"OPEN", "PENDING_ENTRY"}:
                 pnl.append(a["pnl_pct"])
         closed = len(pnl)
         wins = sum(1 for p in pnl if p > 0)
@@ -1308,10 +1314,12 @@ class Lab:
                     if tf not in s["tfs"] or not s["apply"](sym, tf):
                         continue
                     try:
-                        mask = dsl._bool(ctx, dsl.evaluate(s["node"], ctx))
+                        evaluated = evaluate_strategy_frame(s, frame, ctx, sym, tf)
+                        mask = evaluated.signals
                     except Exception as exc:
                         self.record_strategy_error(s, sym, tf, exc)
                         continue
+                    trades = {int(trade["signal_t"]): trade for trade in evaluated.trades}
                     for i in range(start, len(frame)):
                         if not (mask[i] and not mask[i - 1]):
                             continue
@@ -1324,15 +1332,23 @@ class Lab:
                             signal_day == self.day or (signal_day < self.day and before_open))
                         status = ("NEXT_OPEN" if actionable else "LATEST_STORED" if current and tf != "1d"
                                   else "OPEN_PASSED" if current else "HISTORICAL")
-                        entry = (float(frame["close"].iloc[i]) if current
-                                 else float(frame["open"].iloc[i + 1]))
-                        stop, target = signal_levels(s, frame, i, entry)
+                        trade = trades.get(i)
+                        entry = (float(trade["entry_price"]) if trade is not None and
+                                 trade.get("entry_price") is not None else
+                                 float(frame["close"].iloc[i]) if current else float(frame["open"].iloc[i + 1]))
+                        reason = str(trade["exit_reason"]) if trade is not None else ""
+                        stop = (round(float(trade["stop"]), 2)
+                                if trade is not None and trade.get("stop") is not None else None)
+                        target = (round(float(trade["target"]), 2)
+                                  if trade is not None and trade.get("target") is not None else None)
                         rows.append({
                             "key": f"{sym}|{tf}|{s['id']}|{label}", "symbol": sym, "tf": tf,
                             "date": signal_day, "bar": label, "strategy": s["id"], "name": s["name"],
                             "source": s["source"], "side": "BUY" if s["dir"] == "long" else "BEARISH_WARNING",
                             "signal_close": round(float(frame["close"].iloc[i]), 2), "entry": round(entry, 2),
-                            "entry_basis": "SIGNAL_CLOSE_REFERENCE" if current else "NEXT_BAR_OPEN",
+                            "entry_basis": ("SIGNAL_CLOSE_REFERENCE" if reason == "PENDING_ENTRY" else
+                                            "EVALUATED_ENTRY" if trade is not None else
+                                            "SIGNAL_CLOSE_REFERENCE" if current else "NEXT_BAR_OPEN"),
                             "stop": stop, "target": target, "status": status,
                             "current": current, "actionable": actionable, "evidence": s.get("evidence") or {},
                             "reason": s.get("reason", s["name"]), "rule": s.get("rule", ""),

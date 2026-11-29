@@ -29,15 +29,16 @@
 | S06 | 2026-11-29 | 37e5188 | Owner EMA13xEMA20 and EMA13xEMA200 entries (near cross next open; far cross limit at previous EMA13); owner pullback last-swing stop; 5 tests pass; old vs new simulate identical on 16 fixture cases | Pass after 2 fixes (far-cross fill is the owner's limit at previous EMA13; stop is the owner pullback last-swing; EMA200 milestone entry added; research simulate semantics restored) |
 | S07 | 2026-11-29 | 72f79a9 | Owner exits (EMA200-ahead target, EMA20-close exit, pullback stop) and short cut-off/square-off settings; owner/ema13x20.json with 4 Draft strategies; 6 tests pass; old vs new simulate identical | Pass (no fixes; defaults reproduce the old 14:45/15:15 behaviour exactly) |
 | S08 | 2026-11-29 | 766aae9 | Fidelity review (caught, missed, extra, skipped-correctly, unreviewed) with candle values; all four owner strategies; far-cross entry via owner limit fill; reviewed_windows.csv format defined; 4 tests pass | Pass after 1 fix (milestone strategies and crosses included; blank owner rows skipped) |
-| S09 | 2026-11-29 | this commit | One entry/exit evaluator (evaluate_entry_exit) used by evaluate_strategy and final_read; owner far-cross limit fill wired for ema_pullback_entry; 3 tests pass; old vs new identical on 50 library strategies and 16 engine cases | Pass after 1 Claude fix (kept engine contract v5 so cached research stays valid; DSL masks evaluated once, not per segment; final_read falls back for pre-S09 results) |
+| S09 | 2026-11-29 | 654c025 | One entry/exit evaluator (evaluate_entry_exit) used by evaluate_strategy and final_read; owner far-cross limit fill wired for ema_pullback_entry; 3 tests pass; old vs new identical on 50 library strategies and 16 engine cases | Pass after 1 Claude fix (kept engine contract v5 so cached research stays valid; DSL masks evaluated once, not per segment; final_read falls back for pre-S09 results) |
+| S10 | 2026-11-29 | this commit | Live and stored-candle paths use the shared evaluator; entry_levels shared by backtest and live; alerts go PENDING_ENTRY -> OPEN -> exit with stop/target; old live stop/target maths removed; 10 tests pass; research results unchanged | Pass after 1 Codex fix + 1 Claude fix (alerts were created only after a trade finished and had no stop/target; Lab strategy_home optional and plain strategy dicts adapted, restoring 7 older live tests broken since S05) |
 
 ## Next session
 
-S10
+S11
 
 ## Open issues
 
-- Do not restart the live lab until S07 marks the EMA13x20 rules Active: after S05 live loads only Active strategies and none are Active yet.
+- Do not restart the live lab until the owner promotes the owner-ema13x20 strategies to Active: live loads only Active strategies and none are Active yet.
 - Spec says live evaluates Shadow as well as Active; S05 loads Active only because the current notifier would push Shadow alerts. Shadow evaluation without push must arrive with the notifier work.
 - Pre-existing, not from the rebuild: tests/test_m57_remediation.py::test_false_gp_advantage_is_gone_and_planted_edge_found fails on 766aae9 as well (GP search no longer selects the planted falling(close, 3) edge).
 

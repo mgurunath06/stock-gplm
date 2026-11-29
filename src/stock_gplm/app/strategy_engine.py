@@ -415,10 +415,8 @@ def owner_pullback_fill(m: LaneMarket, t: int, short: bool = False, fast: int = 
     return None
 
 
-def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndarray | None,
-          entry_px: float | None = None) -> tuple[int, float, str] | None:
-    # entry_px: a limit fill inside candle t+1 (owner pullback entry) instead of its open
-    entry = m.open[t + 1] if entry_px is None else entry_px
+def entry_levels(m: LaneMarket, t: int, p: Exit, short: bool, entry: float) -> tuple[float, float] | None:
+    """Return the immutable protective stop and target known for an entry, or no valid trade."""
     atr = m.natr[t] * entry if math.isfinite(m.natr[t]) else float("nan")
     if (p.stop_atr or p.target_atr or p.trail_atr) and not math.isfinite(atr):
         return None
@@ -453,6 +451,27 @@ def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndar
     if p.min_rr is not None and math.isfinite(stop) and math.isfinite(target) and stop != entry:
         if abs(target - entry) / abs(entry - stop) < p.min_rr:
             return None
+    # The regime's EMA anchor is a finite target only while the entry is still on its approach side.
+    # This is display metadata too; _regime_loop remains the authority for its live/fixed movement and exit.
+    if p.regime_anchor is not None:
+        anchor = float(_ema_of(m, p.regime_anchor)[t])
+        sgn = -1.0 if short else 1.0
+        if math.isfinite(anchor) and float(m.close[t]) * sgn < anchor * sgn and entry * sgn < anchor * sgn:
+            target = anchor
+    return float(stop), float(target)
+
+
+def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndarray | None,
+          entry_px: float | None = None, open_end: bool = False
+          ) -> tuple[int, float, str] | None:
+    # entry_px: a limit fill inside candle t+1 (owner pullback entry) instead of its open
+    entry = m.open[t + 1] if entry_px is None else entry_px
+    levels = entry_levels(m, t, p, short, float(entry))
+    if levels is None:
+        return None
+    initial_stop, target = levels
+    stop = initial_stop
+    atr = m.natr[t] * entry if math.isfinite(m.natr[t]) else float("nan")
     sess = m.intraday and not p.overnight  # session square-off applies
     time_bar = t + 1 + p.max_hold
     if sess:
@@ -471,8 +490,16 @@ def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndar
     if hold_open:
         time_bar = last + 1
         hold_end = last
+    end_open = hold_open
     if not hold_open and (hold_end > last or (not sess and time_bar > last)):
-        return None
+        if not open_end:
+            return None
+        hold_end = last
+        end_open = True
+    # A live prefix does not make its current session's last observed candle the configured square-off.
+    if open_end and sess and hold_end == sess_end == last and time_bar > sess_end \
+            and _bar_minute(m, sess_end) < p.square_off:
+        end_open = True
     if hold_end < t + 1:
         return None
     # hold-to-target: the path ends at the exit, not at the range end - checked on the real path in simulate()
@@ -480,7 +507,7 @@ def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndar
     if not hold_open and m._blocked_cum[min(time_bar, len(m) - 1) + 1] - m._blocked_cum[t + 1] > 0:
         return None
     if p.regime_anchor is not None:
-        return _regime_loop(m, t, p, last, short, entry, stop, hold_end, sess, sess_end, hold_open, time_bar)
+        return _regime_loop(m, t, p, last, short, entry, stop, hold_end, sess, sess_end, end_open, time_bar)
     simple = not (p.stop_atr or p.target_atr or p.trail_atr or p.swing_buffer is not None or p.stop_pct
                   or p.target_pct or p.target_ema or p.structural) and xmask is None
     if not simple:
@@ -516,13 +543,15 @@ def _path(m: LaneMarket, t: int, p: Exit, last: int, short: bool, xmask: np.ndar
                 if sess and j >= sess_end:
                     return sess_end, float(m.close[sess_end]), "SESSION_CLOSE"
                 if j + 1 > last:  # exit signal on the latest candle: the next open is not known yet
-                    if hold_open:
+                    if end_open:
                         return last, float(m.close[last]), "OPEN_END"
                 elif j + 1 <= time_bar:
                     return j + 1, float(m.open[j + 1]), "SIGNAL_EXIT"
     if sess and time_bar > sess_end:
+        if end_open:
+            return last, float(m.close[last]), "OPEN_END"
         return sess_end, float(m.close[sess_end]), "SESSION_CLOSE"
-    if hold_open:
+    if end_open:
         return last, float(m.close[last]), "OPEN_END"
     return time_bar, float(m.open[time_bar]), "TIME"
 
@@ -626,7 +655,8 @@ def _regime_loop(m: LaneMarket, t: int, p: Exit, last: int, short: bool, entry: 
 
 def simulate(m: LaneMarket, mask: np.ndarray, seg: tuple[int, int], p: Exit, buy: float, sell: float,
              short: bool = False, xmask: np.ndarray | None = None, independent: bool = True,
-             fired: np.ndarray | None = None, fills: Mapping[int, tuple[int, float] | None] | None = None
+             fired: np.ndarray | None = None, fills: Mapping[int, tuple[int, float] | None] | None = None,
+             open_end: bool = False,
              ) -> list[dict[str, Any]]:
     """fills (owner pullback entry): signal t -> (candle j, price) = a limit fill inside candle j instead of the next
     open, or None = no entry for that signal. The trade then counts from candle j - 1 ("t")."""
@@ -642,23 +672,39 @@ def simulate(m: LaneMarket, mask: np.ndarray, seg: tuple[int, int], p: Exit, buy
         t, epx = sig_t, None
         if fills is not None and sig_t in fills:
             if fills[sig_t] is None:
+                if open_end and sig_t == last:
+                    levels = entry_levels(m, sig_t, p, short, float(m.close[sig_t]))
+                    if levels is not None:
+                        stop, target = levels
+                        trades.append(_pending_trade(m, sig_t, short, stop, target))
                 continue
             j, epx = fills[sig_t]
             t = j - 1
         entry_index = t + 1
-        if sig_t < nxt or t < nxt or entry_index > last:
+        if sig_t < nxt or t < nxt:
+            continue
+        if entry_index > last:
+            if open_end and sig_t == last:
+                levels = entry_levels(m, sig_t, p, short, float(m.close[sig_t]))
+                if levels is not None:
+                    stop, target = levels
+                    trades.append(_pending_trade(m, sig_t, short, stop, target))
             continue
         if m.intraday and not p.overnight:
             entry_allowed = (_bar_minute(m, t) <= p.entry_cutoff) if short else bool(m.entry_ok[t])
             if sid[t + 1] != sid[t] or not entry_allowed:
                 continue
-        fill = _path(m, t, p, last, short, xmask, epx)
+        fill = _path(m, t, p, last, short, xmask, epx, open_end)
         if fill is None:
             continue
         e, px, reason = fill
         if hold and m._blocked_cum[min(e, len(m) - 1) + 1] - m._blocked_cum[entry_index] > 0:
             continue  # the trade's own path touches a blocked (discontinuity) bar
         ent = float(m.open[entry_index]) if epx is None else float(epx)
+        levels = entry_levels(m, t, p, short, ent)
+        if levels is None:  # _path already applied the same pure validation.
+            continue
+        stop, target = levels
         if short:
             net = (ent * (1 - sell) - px * (1 + buy)) / ent
             gross = 1 - px / ent
@@ -674,10 +720,26 @@ def simulate(m: LaneMarket, mask: np.ndarray, seg: tuple[int, int], p: Exit, buy
         trades.append({"t": t, "exit_index": e, "session_id": int(sid[t]), "entry_price": ent,
                        "entry_index": entry_index, "exit_price": px, "gross_return": gross, "net_return": net,
                        "bars_held": e - entry_index + 1, "exit_reason": reason, "mfe": mfe, "mae": mae,
-                       "signal_t": sig_t})
+                       "signal_t": sig_t, "stop": _visible_level(stop), "target": _visible_level(target),
+                       "levels_reference": False})
         if independent:
             nxt = e
     return trades
+
+
+def _visible_level(level: float) -> float | None:
+    return float(level) if math.isfinite(level) else None
+
+
+def _pending_trade(m: LaneMarket, signal_t: int, short: bool, stop: float, target: float) -> dict[str, Any]:
+    return {
+        "t": signal_t, "exit_index": None, "session_id": int(m.session_id[signal_t]),
+        "entry_price": None, "entry_index": None, "exit_price": None,
+        "gross_return": 0.0, "net_return": 0.0, "bars_held": 0,
+        "exit_reason": "PENDING_ENTRY", "mfe": 0.0, "mae": 0.0,
+        "signal_t": signal_t, "stop": _visible_level(stop), "target": _visible_level(target),
+        "levels_reference": True, "reference_entry": float(m.close[signal_t]), "short": short,
+    }
 
 
 @dataclass(frozen=True)
@@ -758,7 +820,7 @@ def evaluate_entry_exit(s: StrategyDef, ctx: dsl.Context, m: LaneMarket, seg: tu
                         buy: float, sell: float, params: Mapping[str, Any] | None = None, *,
                         exit_policy: Exit | None = None, independent: bool = True,
                         fired: np.ndarray | None = None, signals: np.ndarray | None = None,
-                        exit_signals: np.ndarray | None = None) -> EntryExitEvaluation:
+                        exit_signals: np.ndarray | None = None, open_end: bool = False) -> EntryExitEvaluation:
     """Evaluate a declarative entry and every supported exit on an in-memory lane.
 
     ``exit_policy`` lets callers apply already-resolved stock settings without making this function read files.
@@ -772,7 +834,7 @@ def evaluate_entry_exit(s: StrategyDef, ctx: dsl.Context, m: LaneMarket, seg: tu
     policy = exit_policy or Exit.of(s.doc["exit"])
     fills = _owner_pullback_fills(s, chosen, m, signals)
     trades = simulate(m, signals, seg, policy, buy, sell, s.direction == "short", exit_signals,
-                      independent=independent, fired=fired, fills=fills)
+                      independent=independent, fired=fired, fills=fills, open_end=open_end)
     return EntryExitEvaluation(signals, exit_signals, policy, trades)
 
 
