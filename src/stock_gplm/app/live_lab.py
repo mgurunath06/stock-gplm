@@ -291,17 +291,19 @@ def atr14(h: np.ndarray, lo: np.ndarray, c: np.ndarray) -> float:
     return float(pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().iloc[-1]) if len(tr) else float("nan")
 
 
-def load_strats(roots: list[Path], scratch: Path) -> list[dict[str, Any]]:
-    """Enabled library strategies supported by Live Lab.
+def load_strats(roots: list[Path], strategy_home: Path) -> tuple[list[dict[str, Any]], Any]:
+    """Active library strategies supported by Live Lab, plus the single loaded inventory.
 
     Intraday evaluation remains on completed minute-derived bars. Daily strategies are evaluated separately
     against the local completed-day store; daily HTF expressions are allowed because Live Lab constructs a
     causal completed-month context for them.
     """
-    lib = StrategyLibrary(roots, scratch).load(record=False)
+    live_roots = [root for root in roots if root.name.casefold() != "parked"]
+    lib = StrategyLibrary(live_roots, strategy_home).load(record=False)
     strats = []
     for sid, s in sorted(lib.strategies.items()):
-        if not (s.enabled and not s.blocked and s.direction in ("long", "short") and s.entry_node is not None):
+        if not (s.state == "Active" and s.enabled and not s.blocked
+                and s.direction in ("long", "short") and s.entry_node is not None):
             continue
         needs = dsl.requirements(s.entry_node)
         if needs["features"]:
@@ -317,7 +319,7 @@ def load_strats(roots: list[Path], scratch: Path) -> list[dict[str, Any]]:
                        "evidence": s.doc.get("evidence") or {},
                        "reason": s.doc.get("description") or s.doc.get("name") or sid,
                        "rule": str(s.doc.get("entry") or "")})
-    return [s for s in strats if s["tfs"]]
+    return [s for s in strats if s["tfs"]], lib
 
 
 def daily_frame(raw: pd.DataFrame) -> pd.DataFrame:
@@ -506,7 +508,7 @@ def group_rows(alerts: list[dict[str, Any]], setups: dict[str, dict[str, Any]],
 
 class Lab:
     def __init__(self, day: str, out: Path, stale_after: int, roots: list[Path],
-                 signal_symbols: list[str] | None = None):
+                 signal_symbols: list[str] | None = None, *, strategy_home: Path):
         self.day, self.out, self.stale_after = day, out, stale_after
         self.remote = f"~/gplm-live/data/{day}"
         self.lock = threading.RLock()
@@ -566,13 +568,13 @@ class Lab:
         self.events_path = out / "events.jsonl"
         if self.events_path.exists():  # a restart rebuilds alerts by replay; keep the old log, never append twice
             self.events_path.rename(out / f"events-{now_ist():%H%M%S}.jsonl")
-        self.strats = load_strats(roots, out / "_unused-writable")
-        inventory = StrategyLibrary(roots, out / "_unused-writable").load(record=False)
+        live_roots = [root for root in roots if root.name.casefold() != "parked"]
+        self.strats, inventory = load_strats(live_roots, strategy_home)
         self.strategy_deployment: dict[str, Any] = {
             "defined_expanded": len(inventory.strategies),
             "deployed": len(self.strats),
             "blocked_missing_data_or_engine": sum(bool(s.blocked) for s in inventory.strategies.values()),
-            "roots": [str(p) for p in roots],
+            "roots": [str(p) for p in live_roots],
         }
         self.strategy_errors: dict[str, dict[str, Any]] = {}
         self.algorithm_notified: set[str] = set()
@@ -2026,16 +2028,20 @@ def handler_for(lab: Lab):
 
 
 def main() -> None:
+    from .settings import load as load_settings
+
+    st = load_settings(REPO / "config" / "app" / "gplm.windows.json")
+    research_cfg = st.section("research")
+    default_strategy_home = Path(research_cfg.get("strategy_library_home") or (st.home / "strategy-library"))
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--date", default=None)
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--every", type=float, default=10.0, help="seconds between pulls")
     ap.add_argument("--stale-after", type=int, default=150, help="heartbeat age (s) that marks the feed STALE")
     ap.add_argument("--out", default=str(REPO / "var" / "live-lab"))
-    ap.add_argument("--library", action="append", default=[
-        str(REPO / "config" / "strategies" / "library"),
-        str(REPO / "config" / "strategies" / "parked"),
-    ])
+    ap.add_argument("--library", action="append", default=[str(REPO / "config" / "strategies" / "library")])
+    ap.add_argument("--strategy-home", default=str(default_strategy_home),
+                    help="strategy lifecycle-state home (default: research.strategy_library_home or app home/strategy-library)")
     ap.add_argument("--evidence-run", action="append", default=None,
                     help="research-matrix run name(s) used for confidence, first wins per lane "
                          "(default: evidence-intraday, evidence-daily)")
@@ -2043,12 +2049,11 @@ def main() -> None:
     wl = (REPO / "deploy" / "oracle" / "live" / "watchlist.txt").read_text().splitlines()
     default_syms = [s for ln in wl for s in ln.split("#", 1)[0].split()]
     day = a.date or now_ist().date().isoformat()
-    lab = Lab(day, Path(a.out) / day, a.stale_after, [Path(p) for p in a.library], default_syms)
+    lab = Lab(day, Path(a.out) / day, a.stale_after, [Path(p) for p in a.library], default_syms,
+              strategy_home=Path(a.strategy_home))
     syms = list(lab.signal_symbols)
     print(f"live lab {a.date}: {len(lab.strats)} strategies ({'/'.join(TFS)}; long = paper alerts, short = bearish warnings)")
     from .cloud_link import CloudSync, Stream
-    from .settings import load as load_settings
-    st = load_settings(REPO / "config" / "app" / "gplm.windows.json")
     from .live_stream_archive import LiveStreamArchive
     if st.minute_derived_roots:
         lab.live_archive = LiveStreamArchive(st.minute_derived_roots[0],

@@ -13,6 +13,9 @@
 - Promotion: campaign-wide cumulative ledger and Benjamini-Hochberg family for each shared test window, plus economic gates.
 - Backup: Google Drive work is last (S57-S58); the PC is the only copy until it passes.
 - Git: Codex edits files only; Claude reviews, then creates branches and commits.
+- Owner 2026-11-29: SPECS.md is frozen; later changes are logged as corrections.
+- Owner 2026-11-29: push rebuild/p0 to GitHub after each reviewed session.
+- Owner 2026-11-29: the public Tailscale Funnel stays on.
 
 ## Session log
 
@@ -21,15 +24,17 @@
 | S01 | 2026-11-29 | 5c88ca9 | Documentation complete: 12 corrections applied; PLAN/SESSIONS moved; 58 cards created | Pass after 2 fixes (status line placement; "Alerts" state renamed "Active") |
 | S02 | 2026-11-29 | 61b5fe6 | SPECS frozen: 14 named specifications and every later card reference recorded | Pass after 1 fix (shorts, roll-out order, processes and transports added) |
 | S03 | 2026-11-29 | dedad15 | CI workflow; golden-small fixture (RELIANCE, HDFCBANK; 23, 25, 26 Nov; 375 bars each); 1 test passes | Pass (no fixes) |
-| S04 | 2026-11-29 | this commit | Deterministic in-memory 80-session, 3-stock long fixture with planted-event manifest; 3 tests pass in ~2 s | Pass after 1 fix (look-ahead leak in higher-timeframe EMA; faked warm-up mask removed) |
+| S04 | 2026-11-29 | 4733363, 3401e39 | Deterministic in-memory 80-session, 3-stock long fixture with planted-event manifest; 3 tests pass in ~2 s | Pass after 2 fixes (look-ahead leak in higher-timeframe EMA; faked warm-up mask removed; pandas-3 timestamps) |
+| S05 | 2026-11-29 | this commit | One strategy state machine; Active-only live loading once from the real strategy home; parked excluded; 4 tests pass | Pass after 1 fix (live read a throwaway state folder, so nothing would load) |
 
 ## Next session
 
-S05 — One strategy state machine
+S06 — Owner rules, part 1
 
 ## Open issues
 
-- None.
+- Do not restart the live lab until S07 marks the EMA13x20 rules Active: after S05 live loads only Active strategies and none are Active yet.
+- Spec says live evaluates Shadow as well as Active; S05 loads Active only because the current notifier would push Shadow alerts. Shadow evaluation without push must arrive with the notifier work.
 
 ## Owner command results
 

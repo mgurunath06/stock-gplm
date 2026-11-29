@@ -40,6 +40,16 @@ ORIGINS = ("CATALOGUE_ORIGINAL", "CATALOGUE_DERIVED", "ML_DISCOVERED", "AI_GENER
 TIMEFRAMES = ("1m", "5m", "15m", "30m", "60m", "1d", "1w", "1mo")  # 1mo: owner 2026-11-21 (monthly scans)
 INTRADAY = ("1m", "5m", "15m", "30m", "60m")
 BLOCK_STATUSES = ("BLOCKED_MISSING_DATA", "BLOCKED_IMPLEMENTATION", "BLOCKED_METHOD", "DEFERRED")
+STRATEGY_STATES = ("Draft", "Backtested", "Shadow", "Active", "Paused", "Retired")
+TRANSITION_ACTORS = ("owner", "recommender", "drift monitor")
+LEGAL_TRANSITIONS = {
+    "Draft": frozenset({"Backtested", "Retired"}),
+    "Backtested": frozenset({"Shadow", "Retired"}),
+    "Shadow": frozenset({"Active", "Paused", "Retired"}),
+    "Active": frozenset({"Paused", "Retired"}),
+    "Paused": frozenset({"Shadow", "Active", "Retired"}),
+    "Retired": frozenset(),
+}
 MAX_GRID = 64
 _KNOWN = {"contract", "id", "version", "origin", "reference_id", "interpretation", "name", "category", "style",
           "description", "direction", "entry", "exit", "params", "applicability", "fidelity", "assumptions",
@@ -51,6 +61,28 @@ DEFAULT_PROFILE = {"max_hold_bars": 10, "stop_atr": 2.0, "target_atr": 3.0, "tra
 
 class StrategyConfigError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class TransitionRecord:
+    strategy_id: str
+    from_state: str
+    to_state: str
+    version: int
+    effective_from_bar: str
+    actor: str
+    reason: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "strategy_id": self.strategy_id,
+            "from_state": self.from_state,
+            "to_state": self.to_state,
+            "version": self.version,
+            "effective_from_bar": self.effective_from_bar,
+            "actor": self.actor,
+            "reason": self.reason,
+        }
 
 
 def canonical(doc: Mapping[str, Any]) -> str:
@@ -74,6 +106,7 @@ class StrategyDef:
     sha256: str = ""
     enabled: bool = True
     needs: dict[str, bool] = field(default_factory=dict)
+    state: str = "Draft"
 
     @property
     def id(self) -> str:
@@ -338,6 +371,47 @@ class StrategyLibrary:
         p = self.writable / "state.json"
         return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {"disabled": [], "enabled": []}
 
+    def strategy_state(self, sid: str, version: int, definition_sha256: str) -> str:
+        entry = (self.state().get("strategies") or {}).get(sid) or {}
+        if entry.get("version") != version or entry.get("definition_sha256") != definition_sha256:
+            return "Draft"
+        value = entry.get("state", "Draft")
+        return value if value in STRATEGY_STATES else "Draft"
+
+    def transition(self, sid: str, to_state: str, *, effective_from_bar: str,
+                   actor: str, reason: str) -> TransitionRecord:
+        """Apply one legal lifecycle transition and append its immutable audit record."""
+        if to_state not in STRATEGY_STATES:
+            raise StrategyConfigError(f"unknown strategy state {to_state!r}")
+        if actor not in TRANSITION_ACTORS:
+            raise StrategyConfigError(f"actor must be one of {TRANSITION_ACTORS}")
+        if not str(effective_from_bar).strip():
+            raise StrategyConfigError("effective_from_bar is required")
+        if not str(reason).strip():
+            raise StrategyConfigError("reason is required")
+
+        strategy = self.load(record=False).strategies.get(sid)
+        if strategy is None:
+            raise StrategyConfigError(f"unknown strategy {sid}")
+        if to_state not in LEGAL_TRANSITIONS[strategy.state]:
+            raise StrategyConfigError(f"illegal strategy transition {strategy.state} -> {to_state}")
+
+        record = TransitionRecord(sid, strategy.state, to_state, strategy.version,
+                                  str(effective_from_bar), actor, str(reason))
+        state = self.state()
+        strategies = state.setdefault("strategies", {})
+        previous = strategies.get(sid) or {}
+        transitions = list(previous.get("transitions") or [])
+        transitions.append(record.as_dict())
+        strategies[sid] = {
+            "state": to_state,
+            "version": strategy.version,
+            "definition_sha256": strategy.sha256,
+            "transitions": transitions,
+        }
+        self._save_json(self.writable / "state.json", state)
+        return record
+
     # ---- loading
     def load(self, record: bool = True) -> LoadResult:
         found: dict[str, list[tuple[int, dict[str, Any], str, str]]] = {}
@@ -389,7 +463,11 @@ class StrategyLibrary:
                 en = False
             if sid in enabled:
                 en = True
-            strategies[sid] = StrategyDef(doc, path, root, enode, xnode, int(doc.get("version") or 1), sha(doc), en, needs)
+            definition_sha256 = sha(doc)
+            version = int(doc.get("version") or 1)
+            lifecycle = self.strategy_state(sid, version, definition_sha256)
+            strategies[sid] = StrategyDef(doc, path, root, enode, xnode, version, definition_sha256, en, needs,
+                                           lifecycle)
         changes = self._record_versions(strategies) if record else []
         return LoadResult(strategies, invalid, changes, shadowed)
 
@@ -543,5 +621,6 @@ def select(strategies: Mapping[str, StrategyDef], patterns: Sequence[str] | None
     return out
 
 
-__all__ = ["CONTRACT", "ORIGINS", "LoadResult", "StrategyConfigError", "StrategyDef", "StrategyLibrary", "normalize",
-           "select", "sha", "validate"]
+__all__ = ["CONTRACT", "LEGAL_TRANSITIONS", "ORIGINS", "STRATEGY_STATES", "TRANSITION_ACTORS", "LoadResult",
+           "StrategyConfigError", "StrategyDef", "StrategyLibrary", "TransitionRecord", "normalize", "select", "sha",
+           "validate"]
