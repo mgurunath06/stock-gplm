@@ -1,5 +1,7 @@
 # Claude instructions
 
+Rebuild in progress: read docs/rebuild/STATE.md first.
+
 Follow AGENTS.md (project rules). Working agreement (owner, 2026-11-15):
 
 - Claude/Codex: develop, test and deliver programs (small targeted tests only).
