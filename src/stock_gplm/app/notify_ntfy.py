@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import logging
 import os
@@ -12,6 +14,7 @@ from queue import Empty, Full, Queue
 from threading import Event, Thread
 import time
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -19,6 +22,7 @@ LOGGER = logging.getLogger(__name__)
 
 ALERT_TOPIC = "gplm-alerts"
 SYSTEM_TOPIC = "gplm-system"
+HEARTBEAT_TOPIC = "gplm-heartbeat"
 _STOP = object()
 _LOAD_CONFIG = object()
 
@@ -257,6 +261,116 @@ class NtfyNotifier:
         self._worker.join(timeout)
 
     def __enter__(self) -> NtfyNotifier:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+
+def _installed_version() -> str:
+    try:
+        return package_version("stock-gplm")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+class HeartbeatPublisher:
+    """Publish live-lab health once a minute without blocking its caller."""
+
+    def __init__(
+        self,
+        state_summary: Callable[[], Any],
+        config: NtfyConfig | None | object = _LOAD_CONFIG,
+        *,
+        version: str | None = None,
+        transport: Transport | None = None,
+        timeout: float = 3.0,
+        interval: float = 60.0,
+        now: Callable[[], datetime] | None = None,
+        wait: Callable[[float], bool] | None = None,
+        autostart: bool = True,
+    ) -> None:
+        loaded_config = load_config() if config is _LOAD_CONFIG else config
+        self.config = loaded_config if isinstance(loaded_config, NtfyConfig) else None
+        self._state_summary = state_summary
+        self._version = version or _installed_version()
+        self._transport = transport or _urlopen_transport
+        self._timeout = timeout
+        self._interval = interval
+        self._now = now or (lambda: datetime.now().astimezone())
+        self._stopped = Event()
+        self._wait = wait or self._stopped.wait
+        self._worker: Thread | None = None
+        if autostart and self.config is not None:
+            self.start()
+
+    def start(self) -> None:
+        """Start the daemon publisher once."""
+
+        if self.config is None:
+            LOGGER.warning("ntfy configuration is missing; heartbeat disabled")
+            return
+        if self._worker is not None:
+            return
+        if urlsplit(self.config.url).scheme.lower() != "https":
+            LOGGER.error("heartbeat requires an HTTPS ntfy URL; heartbeat disabled")
+            return
+        self._worker = Thread(target=self._run, name="ntfy-heartbeat", daemon=True)
+        self._worker.start()
+
+    def publish_once(self) -> bool:
+        """Send one heartbeat, logging every failure instead of raising it."""
+
+        if self.config is None:
+            LOGGER.warning("ntfy configuration is missing; heartbeat skipped")
+            return False
+        if urlsplit(self.config.url).scheme.lower() != "https":
+            LOGGER.error("heartbeat requires an HTTPS ntfy URL; heartbeat skipped")
+            return False
+        try:
+            heartbeat = {
+                "pc_time": self._now().isoformat(timespec="seconds"),
+                "live_lab": self._state_summary(),
+                "version": self._version,
+            }
+            body = json.dumps(
+                {
+                    "topic": HEARTBEAT_TOPIC,
+                    "title": "Stock GPLM PC heartbeat",
+                    "message": json.dumps(
+                        heartbeat, ensure_ascii=False, separators=(",", ":")
+                    ),
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            self._transport(
+                self.config.url,
+                body,
+                {
+                    "Authorization": f"Bearer {self.config.token}",
+                    "Content-Type": "application/json; charset=utf-8",
+                },
+                self._timeout,
+            )
+        except Exception:  # heartbeat failures must never reach live processing
+            LOGGER.exception("ntfy heartbeat publish failed")
+            return False
+        return True
+
+    def _run(self) -> None:
+        while not self._stopped.is_set():
+            self.publish_once()
+            if self._wait(self._interval):
+                return
+
+    def close(self, timeout: float = 2.0) -> None:
+        self._stopped.set()
+        if self._worker is not None:
+            self._worker.join(timeout)
+
+    def __enter__(self) -> HeartbeatPublisher:
+        self.start()
         return self
 
     def __exit__(self, *_args: object) -> None:

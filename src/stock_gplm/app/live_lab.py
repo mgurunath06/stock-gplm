@@ -2316,6 +2316,12 @@ def main() -> None:
               strategy_home=Path(a.strategy_home), live=st.section("live"))
     from .notify_ntfy import NtfyNotifier
     lab.ntfy = NtfyNotifier()  # reads GPLM_NTFY_URL/TOKEN or %APPDATA%\\stock-gplm\\ntfy.env; skips when missing
+    from .notify_ntfy import HeartbeatPublisher
+    # S20: one authenticated heartbeat a minute to the private gplm-heartbeat topic; Oracle's watchdog alerts the
+    # phone after 3 missed beats in market hours. Skipped when ntfy is not configured.
+    lab.heartbeat_publisher = HeartbeatPublisher(lambda: {
+        "day": lab.day, "feed": (getattr(lab, "feed", {}) or {}).get("state"),
+        "strategies": len(lab.strats), "alerts": len(lab.alerts)})
     syms = list(lab.signal_symbols)
     print(f"live lab {a.date}: {len(lab.strats)} strategies ({'/'.join(TFS)}; long/short = paper alerts)")
     from .cloud_link import CloudSync, Stream

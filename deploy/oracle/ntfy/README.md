@@ -13,7 +13,7 @@ This installs ntfy and Caddy from their official apt repositories. Caddy obtains
    sudo ./install.sh
    ```
 
-3. Save the two tokens printed once by the installer. Do not put them in Git. On the PC, create `%APPDATA%\stock-gplm\ntfy.env` outside this repository:
+3. Save the PC and phone tokens printed once by the installer. The watchdog token is also printed once, but the installer stores it in `/etc/stock-gplm/watchdog.env` (owner `ubuntu`, mode `0600`); never put that file or any token in Git. On the PC, create `%APPDATA%\stock-gplm\ntfy.env` outside this repository:
 
    ```text
    GPLM_NTFY_URL=https://130-210-5-183.sslip.io
@@ -21,6 +21,20 @@ This installs ntfy and Caddy from their official apt repositories. Caddy obtains
    ```
 
 4. Install the ntfy Android app. Add `https://130-210-5-183.sslip.io` as a custom server using the `phone` user and its reader token, then subscribe to `gplm-alerts` and `gplm-system`.
+5. Prove the deny-all default after installation. This unauthenticated publish must return HTTP `403`:
 
-The default access is deny-all. The `pc` user can only publish to the two topics, and the `phone` user can only read them. Cache and attachments are deliberately small.
+   ```bash
+   curl -i -d 'unauthenticated test' https://130-210-5-183.sslip.io/gplm-heartbeat
+   ```
+
+6. After the S18 live files are installed in `/home/ubuntu/gplm-live`, install and start the watchdog:
+
+   ```bash
+   sudo install -o ubuntu -g ubuntu -m 0755 ../live/watchdog.py /home/ubuntu/gplm-live/watchdog.py
+   sudo install -o root -g root -m 0644 ../live/systemd/gplm-watchdog.service /etc/systemd/system/gplm-watchdog.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now gplm-watchdog.service
+   ```
+
+The default access is deny-all. The `pc` user can only publish to `gplm-alerts`, `gplm-system` and `gplm-heartbeat`; the `phone` user can only read the first two; and the `watchdog` user can only read `gplm-heartbeat` and publish to `gplm-system`. Cache and attachments are deliberately small.
 

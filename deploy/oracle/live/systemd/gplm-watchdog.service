@@ -1,0 +1,19 @@
+[Unit]
+Description=Stock GPLM PC heartbeat watchdog
+After=network-online.target ntfy.service
+Wants=network-online.target
+Requires=ntfy.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/gplm-live
+EnvironmentFile=/etc/stock-gplm/watchdog.env
+ExecStart=/usr/bin/python3 /home/ubuntu/gplm-live/watchdog.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
