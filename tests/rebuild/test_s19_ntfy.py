@@ -60,6 +60,7 @@ def test_long_setup_exact_json_and_headers() -> None:
             "message": "Long setup above 1,540.25; stop 1,521.00",
             "priority": 4,
             "tags": ["chart_with_upwards_trend"],
+            "extras": {"kind": "SETUP"},
             "actions": [
                 {
                     "action": "view",
@@ -99,6 +100,7 @@ def test_short_setup_exact_json_and_headers() -> None:
         "message": "Short setup",
         "priority": 4,
         "tags": ["chart_with_downwards_trend"],
+        "extras": {"kind": "SETUP"},
     }
     assert headers == {
         "Authorization": "Bearer tk_secret",
@@ -121,6 +123,7 @@ def test_readiness_auth_failure_exact_json_and_headers() -> None:
         "message": "Owner action required",
         "priority": 5,
         "tags": ["rotating_light", "lock"],
+        "extras": {"kind": "READINESS"},
     }
     assert headers == {
         "Authorization": "Bearer tk_secret",

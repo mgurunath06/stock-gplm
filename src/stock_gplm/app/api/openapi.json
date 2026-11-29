@@ -137,8 +137,11 @@
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
     ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["enabled", "reason"], "properties": {"enabled": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Invalid request or non-Active enable refused"}}}},
-    "/api/v1/signals/{key}/took": {"post": {"summary": "Record that the owner took a signal", "responses": {"200": {"description": "Journaled once"}}}},
-    "/api/v1/signals/{key}/skip": {"post": {"summary": "Record that the owner skipped a signal", "responses": {"200": {"description": "Journaled once"}}}},
+    "/api/v1/signals/{key}/took": {"post": {"summary": "Record once that the owner took a signal", "responses": {"200": {"description": "Recorded or already recorded"}}}},
+    "/api/v1/signals/{key}/skip": {"post": {"summary": "Record once that the owner skipped a signal", "responses": {"200": {"description": "Recorded or already recorded"}}}},
+    "/api/v1/signals/{key}/taken": {"post": {"summary": "Request confirmation for the Android Taken action", "responses": {"202": {"description": "Confirmation requested"}}}},
+    "/api/v1/drift/{decision_id}/resume": {"post": {"summary": "Request confirmation to resume after a drift recovery proposal", "responses": {"202": {"description": "Confirmation requested"}}}},
+    "/api/v1/drift/{decision_id}/keep-paused": {"post": {"summary": "Request confirmation to keep a drift decision paused", "responses": {"202": {"description": "Confirmation requested"}}}},
     "/api/v1/drift/{strategy}/{version}/approve-recovery": {"post": {"summary": "Request confirmed drift recovery approval", "responses": {"202": {"description": "Confirmation requested"}}}},
     "/api/v1/processes/{name}/{action}": {"post": {"summary": "Request confirmed supervisor start, stop, or restart", "parameters": [
       {"name": "name", "in": "path", "required": true, "schema": {"enum": ["receiver", "engine", "api", "research"]}},

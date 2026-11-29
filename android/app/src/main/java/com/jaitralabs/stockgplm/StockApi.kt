@@ -169,6 +169,7 @@ class RetrofitWriteApi(private val service: StockApi) : WriteApi {
 
     override suspend fun confirm(confirmationId: String, idempotencyKey: String): JsonElement {
         val response = service.confirm(confirmationId, idempotencyKey)
+        if (response.code() == 410) throw ConfirmationExpiredException()
         if (!response.isSuccessful) error("Confirmation failed (HTTP ${response.code()})")
         return response.body() ?: error("Confirmation response is empty")
     }
@@ -203,4 +204,9 @@ class ConfirmationHelper(
         val deadline = minOf(serverExpiry, twoMinuteExpiry)
         if (!clock.instant().isBefore(deadline)) throw ConfirmationExpiredException()
     }
+
+    fun countdown(pending: PendingConfirmation): ConfirmationCountdown = ConfirmationCountdown(
+        created = Instant.parse(pending.created),
+        serverExpires = Instant.parse(pending.expires),
+    )
 }

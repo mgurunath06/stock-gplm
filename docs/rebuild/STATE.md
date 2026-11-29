@@ -1,4 +1,4 @@
-﻿# Rebuild state
+# Rebuild state
 
 ## Frozen decisions
 
@@ -70,11 +70,12 @@
 | S39 | 2026-11-29 | d9edba2 | 395 passed; gradlew testDebugUnitTest (4) + assembleDebug OK | Accepted (fix: S37c test double gains devices()). QR scan added in S40 |
 | S40 | 2026-11-29 | 2bbf4d2 | 401 passed; gradlew testDebugUnitTest (8) + assembleDebug OK | Accepted (no fix needed; resumed once after Codex usage limit) |
 | S41 | 2026-11-29 | 30e0829 | 405 passed; gradlew testDebugUnitTest (14) + assembleDebug OK | Accepted (no fix needed) |
-| S42 | 2026-11-29 | this commit | 410 passed; gradlew testDebugUnitTest (19) + assembleDebug OK | Accepted (no fix needed; pushes come only from the owner's ntfy on Oracle, no FCM) |
+| S42 | 2026-11-29 | 64f33d8 | 410 passed; gradlew testDebugUnitTest (19) + assembleDebug OK | Accepted (no fix needed; pushes only from the owner's ntfy on Oracle, no FCM). Release lint fix (fragment-ktx 1.8.5) in the S43 commit |
+| S43 | 2026-11-29 | this commit | 415 passed; gradlew testDebugUnitTest (23) + assembleDebug + assembleRelease OK | Accepted after a Codex fix pass (first pass broke the API worker cursor, the S29 Took/Skip contract and made the background worker reference writes); Claude added fragment-ktx for release lint |
 
 ## Next session
 
-S43
+S44
 
 ## Open issues
 

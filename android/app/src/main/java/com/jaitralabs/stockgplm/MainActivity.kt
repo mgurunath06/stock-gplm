@@ -85,6 +85,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var pcStore: PairedPcStore
     private val pairingApi = PairingApi()
     private var deepLinkSymbol by mutableStateOf<String?>(null)
+    private var notificationAction by mutableStateOf<NotificationActionRequest?>(null)
+    private var openHealth by mutableStateOf(false)
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -94,6 +96,8 @@ class MainActivity : ComponentActivity() {
         tokenStore = SecureTokenStore(this)
         pcStore = PairedPcStore(this)
         deepLinkSymbol = intent.stockSymbol()
+        notificationAction = intent.notificationAction()
+        openHealth = intent?.data?.let { it.scheme == "stockgplm" && it.host == "health" } == true
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -108,7 +112,10 @@ class MainActivity : ComponentActivity() {
             StockGplmTheme {
                 var paired by remember { mutableStateOf(tokenStore.load() != null) }
                 if (paired) {
-                    AppShell(pcStore.api().orEmpty(), deepLinkSymbol) {
+                    val requestedAction = notificationAction
+                    if (requestedAction != null) {
+                        ConfirmationScreen(requestedAction) { notificationAction = null }
+                    } else AppShell(pcStore.api().orEmpty(), deepLinkSymbol, openHealth) {
                         NtfySubscriber.stop(this)
                         NtfyPollScheduler.cancel(this)
                         tokenStore.clear()
@@ -142,6 +149,8 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         deepLinkSymbol = intent.stockSymbol()
+        notificationAction = intent.notificationAction()
+        openHealth = intent.data?.let { it.scheme == "stockgplm" && it.host == "health" } == true
     }
 
     private fun Intent?.stockSymbol(): String? = this?.data
@@ -149,6 +158,21 @@ class MainActivity : ComponentActivity() {
         ?.lastPathSegment
         ?.takeIf(String::isNotBlank)
         ?.uppercase()
+
+    private fun Intent?.notificationAction(): NotificationActionRequest? {
+        val uri = this?.data?.takeIf { it.scheme == "stockgplm" && it.host == "action" } ?: return null
+        val action = uri.pathSegments.firstOrNull()?.takeIf {
+            it in setOf("taken", "keep-paused", "resume")
+        } ?: return null
+        return NotificationActionRequest(
+            action = action,
+            signalId = uri.getQueryParameter("signal_id").orEmpty(),
+            symbol = uri.getQueryParameter("symbol").orEmpty(),
+            strategyId = uri.getQueryParameter("strategy_id").orEmpty(),
+            strategyVersion = uri.getQueryParameter("strategy_version").orEmpty(),
+            driftDecisionId = uri.getQueryParameter("drift_decision_id").orEmpty(),
+        )
+    }
 }
 
 @Composable
@@ -248,10 +272,23 @@ private fun PairScreen(onPair: (PairingPayload, String, (String) -> Unit) -> Uni
 }
 
 @Composable
-private fun AppShell(pairedPc: String, initialStockSymbol: String?, onUnpair: () -> Unit) {
+private fun AppShell(
+    pairedPc: String,
+    initialStockSymbol: String?,
+    initiallyOpenHealth: Boolean,
+    onUnpair: () -> Unit,
+) {
     val context = LocalContext.current
     val repository = remember(context) { StockGplmRuntime.repository(context) }
-    var selectedIndex by remember { mutableIntStateOf(if (initialStockSymbol == null) 0 else AppTab.Stocks.ordinal) }
+    var selectedIndex by remember {
+        mutableIntStateOf(
+            when {
+                initiallyOpenHealth -> AppTab.Health.ordinal
+                initialStockSymbol != null -> AppTab.Stocks.ordinal
+                else -> AppTab.Today.ordinal
+            },
+        )
+    }
     var stockRoute by remember { mutableStateOf(initialStockSymbol?.let { "stock/$it" }) }
     val tabs = AppTab.entries
     LaunchedEffect(initialStockSymbol) {

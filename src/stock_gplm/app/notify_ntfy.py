@@ -131,6 +131,12 @@ def build_payload(note: Mapping[str, Any]) -> dict[str, Any]:
         "priority": priority,
         "tags": list(note.get("tags") or default_tags),
     }
+    phone_fields = (
+        "kind", "signal_id", "symbol", "strategy_id", "strategy_version", "drift_decision_id"
+    )
+    extras = {key: str(note[key]) for key in phone_fields if note.get(key) not in (None, "")}
+    if extras:
+        payload["extras"] = extras
     actions: list[dict[str, Any]] = []
     chart_url = note.get("chart_url")
     if chart_url:
@@ -145,6 +151,12 @@ def build_payload(note: Mapping[str, Any]) -> dict[str, Any]:
                 "method": "POST",
                 "clear": True,
             }
+        )
+    confirm_url = note.get("confirm_url")
+    if confirm_url:
+        actions.append(
+            {"action": "http", "label": "Confirm", "url": str(confirm_url),
+             "method": "POST", "clear": True}
         )
     if actions:
         payload["actions"] = actions

@@ -11,11 +11,12 @@ class NtfyProtocolTest {
         assertEquals(NtfyStreamEvent.Open, NtfyJsonLineParser.parse("""{"event":"open"}"""))
         assertEquals(NtfyStreamEvent.Keepalive, NtfyJsonLineParser.parse("""{"event":"keepalive"}"""))
         val event = NtfyJsonLineParser.parse(
-            """{"id":"m1","event":"message","topic":"gplm-alerts","title":"RELIANCE BUY 15m · EMA","message":"Entry 100 · stop 98 · target 104","tags":["signal"],"click":"https://pc/stock/RELIANCE","actions":[{"action":"view","label":"Open chart","url":"https://pc/chart"}]}""",
+            """{"id":"m1","event":"message","topic":"gplm-alerts","title":"RELIANCE BUY 15m · EMA","message":"Entry 100 · stop 98 · target 104","tags":["signal"],"click":"https://pc/stock/RELIANCE","actions":[{"action":"view","label":"Open chart","url":"https://pc/chart"}],"extras":{"kind":"setup","signal_id":"signal-1","symbol":"RELIANCE","strategy_id":"owner-ema","strategy_version":"1"}}""",
         ) as NtfyStreamEvent.Message
         assertEquals("m1", event.value.id)
         assertEquals(setOf("signal"), event.value.tags)
         assertEquals("Open chart", event.value.actions.single().label)
+        assertEquals("signal-1", event.value.extras["signal_id"])
     }
 
     @Test

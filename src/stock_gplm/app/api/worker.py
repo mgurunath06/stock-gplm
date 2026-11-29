@@ -30,7 +30,7 @@ class ApiWorker:
             if event.kind == "note":
                 note = event.payload.get("payload")
                 if isinstance(note, Mapping) and self._publishable(note, event.payload):
-                    if self.notifier.publish(note):
+                    if self.notifier.publish(_phone_note(note, event.payload, event.seq)):
                         published += 1
             self.cursor = event.seq
         if events:
@@ -84,6 +84,28 @@ class ApiWorker:
         temporary.write_text(json.dumps({"seq": self.cursor}, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(temporary, self.cursor_path)
 
+
+def _phone_note(note: Mapping[str, Any], envelope: Mapping[str, Any], event_seq: int) -> dict[str, Any]:
+    """Attach only the non-secret identifiers needed by Android notification actions."""
+
+    result = dict(note)
+    kind = str(result.get("kind", "system")).strip().lower().replace("-", "_")
+    result["kind"] = kind
+    if kind in {"setup", "signal"}:
+        result["signal_id"] = str(result.get("signal_id", result.get("key", envelope.get("key", event_seq))))
+        result["symbol"] = str(result.get("symbol", ""))
+        result["strategy_id"] = str(result.get("strategy_id", result.get("strategy", "")))
+        result["strategy_version"] = str(result.get("strategy_version", result.get("version", "")))
+    if kind.startswith("drift"):
+        result["drift_decision_id"] = str(
+            result.get("drift_decision_id", result.get("decision_id", envelope.get("key", event_seq)))
+        )
+        result["strategy_id"] = str(result.get("strategy_id", result.get("strategy", "")))
+        result["strategy_version"] = str(result.get("strategy_version", result.get("version", "")))
+    for key in tuple(result):
+        if "token" in str(key).casefold() or "secret" in str(key).casefold():
+            result.pop(key, None)
+    return result
 
 def run_open_paper_trackers(event_log: EventLog) -> int:
     """Run S26 once per open alert with its own timeframe's completed EMA20."""

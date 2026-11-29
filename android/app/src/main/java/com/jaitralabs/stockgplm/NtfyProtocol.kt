@@ -21,6 +21,7 @@ data class NtfyMessage(
     val tags: Set<String>,
     val click: String?,
     val actions: List<NtfyAction>,
+    val extras: Map<String, String> = emptyMap(),
 )
 
 sealed interface NtfyStreamEvent {
@@ -48,6 +49,8 @@ object NtfyJsonLineParser {
                         .map { it.jsonPrimitive.content }.toSet(),
                     click = value.text("click"),
                     actions = (value["actions"] as? JsonArray).orEmpty().mapNotNull(::action),
+                    extras = (value["extras"] as? JsonObject).orEmpty()
+                        .mapValues { (_, item) -> item.jsonPrimitive.content },
                 ),
             )
             else -> NtfyStreamEvent.Unknown(event)

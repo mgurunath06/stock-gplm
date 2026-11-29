@@ -47,17 +47,3 @@ object BackgroundRefreshScheduler {
     }
 }
 
-object StockGplmRuntime {
-    fun repository(context: Context): StockRepository? {
-        val pcStore = PairedPcStore(context)
-        if (pcStore.api().isNullOrBlank()) return null
-        val tokenStore = SecureTokenStore(context)
-        if (tokenStore.load().isNullOrBlank()) return null
-        val authState = AuthStateMachine(initiallyPaired = true)
-        val service = StockApiFactory.create(pcStore, tokenStore, authState) {
-            pcStore.clear()
-        }
-        val cache = RoomCacheStore(StockGplmDatabase.get(context).cacheDao())
-        return StockRepository(RetrofitReadApi(service), cache)
-    }
-}

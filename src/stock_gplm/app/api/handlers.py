@@ -37,7 +37,9 @@ _STRATEGY_VERSIONS_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/versions$")
 _STRATEGY_STATE_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/state$")
 _STRATEGY_ALERTS_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/alerts$")
 _SIGNAL_ACTION_PATH = re.compile(r"^/api/v1/signals/([^/]+)/(took|skip)$")
+_SIGNAL_TAKEN_PATH = re.compile(r"^/api/v1/signals/([^/]+)/taken$")
 _DRIFT_APPROVAL_PATH = re.compile(r"^/api/v1/drift/([^/]+)/([^/]+)/approve-recovery$")
+_DRIFT_DECISION_PATH = re.compile(r"^/api/v1/drift/([^/]+)/(resume|keep-paused)$")
 _PROCESS_ACTION_PATH = re.compile(r"^/api/v1/processes/([^/]+)/(restart|stop|start)$")
 _RECOMMENDATION_APPLY_PATH = re.compile(r"^/api/v1/recommendations/([^/]+)/apply$")
 _CONFIRM_PATH = re.compile(r"^/api/v1/confirmations/([^/]+)/confirm$")
@@ -813,8 +815,24 @@ def _handle_write(
     else:
         match = _SIGNAL_ACTION_PATH.fullmatch(path)
         if match:
-            response = _record_signal_action(context, unquote(match.group(1)), match.group(2), body, device_id)
+            response = _record_signal_action(
+                context,
+                unquote(match.group(1)),
+                match.group(2),
+                body,
+                device_id,
+            )
         else:
+            match = _SIGNAL_TAKEN_PATH.fullmatch(path)
+        if match and _SIGNAL_TAKEN_PATH.fullmatch(path):
+            response = _request_confirmation(
+                context,
+                device_id,
+                "signal_action",
+                {"signal_key": unquote(match.group(1)), "action": "took",
+                 "note": str(body.get("note", ""))},
+            )
+        elif not _SIGNAL_ACTION_PATH.fullmatch(path):
             action: str | None = None
             args: dict[str, Any] = {}
             match = _STRATEGY_STATE_PATH.fullmatch(path)
@@ -849,6 +867,13 @@ def _handle_write(
                 action = "approve_recovery"
                 args = {"strategy_id": unquote(match.group(1)), "version": unquote(match.group(2)),
                         "reason": body.get("reason", "")}
+            match = _DRIFT_DECISION_PATH.fullmatch(path)
+            if match:
+                action = "drift_decision"
+                args = {"decision_id": unquote(match.group(1)), "decision": match.group(2),
+                        "strategy_id": str(body.get("strategy_id", "")),
+                        "version": str(body.get("version", "")),
+                        "reason": str(body.get("reason", ""))}
             match = _PROCESS_ACTION_PATH.fullmatch(path)
             if match:
                 name = unquote(match.group(1))
@@ -903,6 +928,7 @@ def _handle_write(
                     or bool(_STRATEGY_PATH.fullmatch(path))
                 if (not _RECOMMENDATION_APPLY_PATH.fullmatch(path)
                         and not _STRATEGY_ALERTS_PATH.fullmatch(path)
+                        and not _DRIFT_DECISION_PATH.fullmatch(path)
                         and not _PROCESS_ACTION_PATH.fullmatch(path)
                         and not _DEVICE_REVOKE_PATH.fullmatch(path)):
                     response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
@@ -1028,6 +1054,37 @@ def confirm_pending(context: ApiContext, confirmation_id: str, device_id: str) -
 
 def _execute_confirmation(context: ApiContext, action: str, args: Mapping[str, Any]) -> Response:
     try:
+        if action == "signal_action":
+            return _record_signal_action(
+                context,
+                str(args["signal_key"]),
+                str(args["action"]),
+                {"note": str(args.get("note", ""))},
+                "confirmed-owner",
+            )
+        if action == "drift_decision":
+            decision = str(args.get("decision", ""))
+            decision_id = str(args.get("decision_id", ""))
+            if decision not in {"resume", "keep-paused"} or not decision_id:
+                return _json(400, {"ok": False, "error": "invalid drift decision"})
+            if decision == "resume":
+                approved = approve_recovery(
+                    context.event_log,
+                    str(args.get("strategy_id", "")),
+                    str(args.get("version", "")),
+                    actor="owner",
+                    reason=str(args.get("reason", "")),
+                )
+                if not approved:
+                    return _json(400, {"ok": False, "error": "strategy version is not muted"})
+            context.event_log.append_note(
+                f"drift-owner-decision|{decision_id}",
+                {"record_type": "drift_owner_decision", "decision_id": decision_id,
+                 "decision": decision, "strategy_id": str(args.get("strategy_id", "")),
+                 "version": str(args.get("version", "")), "actor": "owner",
+                 "reason": str(args.get("reason", ""))},
+            )
+            return _json(200, {"ok": True, "decision_id": decision_id, "decision": decision})
         if action == "strategy_state":
             adapter = type("TransitionAdapter", (), {
                 "strategy_library": context.strategy_library,
