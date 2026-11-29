@@ -54,7 +54,13 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                 self.send_error(400, "invalid request size")
                 return
             body = self.rfile.read(size)
-        request = {"method": method, "path": self.path, "headers": dict(self.headers.items()), "body": body}
+        request = {
+            "method": method,
+            "path": self.path,
+            "headers": dict(self.headers.items()),
+            "body": body,
+            "remote_addr": self.client_address[0],
+        }
         status, headers, body = handle(request, self.server.context)
         self.send_response(status)
         for key, value in headers.items():

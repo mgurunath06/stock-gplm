@@ -41,7 +41,10 @@ _DRIFT_APPROVAL_PATH = re.compile(r"^/api/v1/drift/([^/]+)/([^/]+)/approve-recov
 _PROCESS_ACTION_PATH = re.compile(r"^/api/v1/processes/([^/]+)/(restart|stop|start)$")
 _RECOMMENDATION_APPLY_PATH = re.compile(r"^/api/v1/recommendations/([^/]+)/apply$")
 _CONFIRM_PATH = re.compile(r"^/api/v1/confirmations/([^/]+)/confirm$")
+_DEVICE_REVOKE_PATH = re.compile(r"^/api/v1/devices/([^/]+)/revoke$")
 _CONFIRM_TTL = timedelta(minutes=2)
+_PAIR_RATE_WINDOW = timedelta(minutes=1)
+_PAIR_RATE_LIMIT = 5
 _READINESS_STEPS = ("SERVICE_UP", "AUTHENTICATED", "SUBSCRIBED", "FIRST_DATA_RECEIVED")
 
 
@@ -60,6 +63,7 @@ class ApiContext:
     recommendation_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None
     universe: Any = None
     after_response: list[Callable[[], None]] = field(default_factory=list)
+    pair_attempts: dict[str, list[datetime]] = field(default_factory=dict)
 
 
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -83,6 +87,10 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return 200, JSON_HEADERS.copy(), _openapi_path().read_bytes()
 
     headers = _headers(request)
+    if path == "/api/v1/pair":
+        if method != "POST":
+            return _json(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
+        return _pair_device(request, context, headers)
     confirmation_match = _CONFIRM_PATH.fullmatch(path)
     action_token = query.get("token", "") if confirmation_match else ""
     device_id = _device_identity(headers, context.token_store)
@@ -114,6 +122,8 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return _json(200, {"csrf_token": token})
     if method == "GET" and path == "/api/v1/confirmations":
         return _json(200, {"confirmations": pending_confirmations(context)})
+    if method == "GET" and path in {"/api/v1/devices", "/api/v1/paired-devices"}:
+        return _json(200, {"devices": context.token_store.devices()})
     if method == "POST" and confirmation_match:
         idempotency_key = headers.get("idempotency-key", "").strip()
         if idempotency_key:
@@ -126,6 +136,8 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
             _audit(context, str(device_id), "idempotency_result", {"key": idempotency_key, "path": path},
                    "stored", response, idempotency_key=idempotency_key)
         return response
+    if method == "POST" and path in {"/api/v1/pairing-code", "/api/v1/pairing-codes"}:
+        return _create_pairing_code(request, context, str(device_id), headers)
     if method == "POST":
         return _handle_write(path, request, context, str(device_id), headers)
     if method != "GET":
@@ -173,7 +185,82 @@ def health(context: ApiContext) -> Response:
         "storage": _storage_summary(all_events, now),
         "processes": _health_processes(context, all_events, now),
         "collector": _collector_summary(all_events, now),
+        "paired_devices": context.token_store.devices(),
     })
+
+
+def _create_pairing_code(
+    request: Mapping[str, Any],
+    context: ApiContext,
+    device_id: str,
+    headers: Mapping[str, str],
+) -> Response:
+    record = context.token_store.create_pairing_code(now=_now(context))
+    payload = {
+        "v": 1,
+        "api": _pairing_base_url(request, context, headers),
+        "code": record["code"],
+        "name": "Stock GPLM",
+    }
+    response = _json(201, {**record, "payload": payload, "qr_payload": json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")
+    )})
+    _audit(context, device_id, "pairing_code_create", {"expires": record["expires"]}, "created",
+           _json(201, {"created": record["created"], "expires": record["expires"]}))
+    return response
+
+
+def _pair_device(request: Mapping[str, Any], context: ApiContext, headers: Mapping[str, str]) -> Response:
+    now = _now(context)
+    peer = str(request.get("remote_addr") or request.get("client") or "local")
+    attempts = [stamp for stamp in context.pair_attempts.get(peer, []) if now - stamp < _PAIR_RATE_WINDOW]
+    if len(attempts) >= _PAIR_RATE_LIMIT:
+        context.pair_attempts[peer] = attempts
+        response = _json(429, {"error": "pairing_rate_limited"}, {"Retry-After": "60"})
+        _audit(context, "unpaired", "device_pair", {"peer": peer}, "rate_limited", response)
+        return response
+    attempts.append(now)
+    context.pair_attempts[peer] = attempts
+    try:
+        body = _body(request)
+    except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        response = _json(400, {"error": str(exc)})
+        _audit(context, "unpaired", "device_pair", {"peer": peer}, "rejected", response)
+        return response
+    code = str(body.get("code", "")).strip()
+    device_name = str(body.get("device_name", body.get("name", ""))).strip()
+    if not code or not device_name:
+        response = _json(400, {"error": "code and device_name are required"})
+        _audit(context, "unpaired", "device_pair", {"peer": peer}, "rejected", response)
+        return response
+    exchanged = context.token_store.exchange_pairing_code(code, device_name, now=now)
+    if exchanged is None:
+        response = _json(401, {"error": "invalid_or_expired_pairing_code"})
+        _audit(context, "unpaired", "device_pair", {"peer": peer, "device_name": device_name},
+               "rejected", response)
+        return response
+    token, device = exchanged
+    response = _json(201, {"token": token, "device": device})
+    _audit(context, str(device["id"]), "device_pair", {"device_name": device_name}, "paired",
+           _json(201, {"device": device}))
+    return response
+
+
+def _pairing_base_url(
+    request: Mapping[str, Any],
+    context: ApiContext,
+    headers: Mapping[str, str],
+) -> str:
+    configured = context.public_base_url.rstrip("/")
+    if configured and not re.match(r"^https?://(?:127\.0\.0\.1|localhost)(?::|/|$)", configured):
+        return configured
+    host = headers.get("host", "").strip()
+    if host:
+        scheme = headers.get("x-forwarded-proto", "http").split(",", 1)[0].strip().casefold()
+        if scheme not in {"http", "https"}:
+            scheme = "http"
+        return f"{scheme}://{host}"
+    return configured
 
 
 def filter_today_signals(
@@ -793,6 +880,22 @@ def _handle_write(
                     args = {"strategy_id": item.strategy_id, "version": item.version,
                             "badge": item.badge, "target_state": item.target_state,
                             "reasons": list(item.reasons), "owner_reason": str(body.get("reason", "")).strip()}
+            match = _DEVICE_REVOKE_PATH.fullmatch(path)
+            if match:
+                token_id = unquote(match.group(1))
+                device = next((item for item in context.token_store.devices()
+                               if str(item.get("id")) == token_id), None)
+                if device is None:
+                    response = _json(404, {"error": "device_not_found"})
+                    _audit(context, device_id, "device_revoke", {"device_id": token_id}, "rejected", response)
+                    action = None
+                elif bool(device.get("revoked")):
+                    response = _json(409, {"error": "device_already_revoked"})
+                    _audit(context, device_id, "device_revoke", {"device_id": token_id}, "rejected", response)
+                    action = None
+                else:
+                    action = "device_revoke"
+                    args = {"device_id": token_id, "device_name": str(device.get("name", ""))}
             if action is None:
                 read_only = path in {"/api/v1/health", "/api/v1/signals", "/api/v1/processes",
                                      "/api/v1/why", "/api/v1/events", "/api/v1/recommendations"} \
@@ -800,7 +903,8 @@ def _handle_write(
                     or bool(_STRATEGY_PATH.fullmatch(path))
                 if (not _RECOMMENDATION_APPLY_PATH.fullmatch(path)
                         and not _STRATEGY_ALERTS_PATH.fullmatch(path)
-                        and not _PROCESS_ACTION_PATH.fullmatch(path)):
+                        and not _PROCESS_ACTION_PATH.fullmatch(path)
+                        and not _DEVICE_REVOKE_PATH.fullmatch(path)):
                     response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
                                 else _json(404, {"error": "not_found"}))
                     _audit(context, device_id, "unknown_write", {"path": path}, "rejected", response)
@@ -989,6 +1093,12 @@ def _execute_confirmation(context: ApiContext, action: str, args: Mapping[str, A
                  "reason": str(args.get("reason", "")), "actor": "owner"},
             )
             return _json(200, {"ok": True, "strategy_id": strategy_id, "enabled": enabled})
+        if action == "device_revoke":
+            token_id = str(args["device_id"])
+            if not context.token_store.revoke(token_id):
+                return _json(409, {"ok": False, "error": "device_already_revoked"})
+            context.csrf_tokens.pop(token_id, None)
+            return _json(200, {"ok": True, "device_id": token_id, "revoked": True})
     except (KeyError, PermissionError, ValueError, StrategyConfigError) as exc:
         return _json(400, {"ok": False, "error": str(exc)})
     except Exception as exc:  # the supervisor client exposes a RuntimeError subclass

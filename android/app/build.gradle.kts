@@ -90,6 +90,7 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.okhttp)
     ksp(libs.androidx.room.compiler)
+    testImplementation(libs.junit4)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
 

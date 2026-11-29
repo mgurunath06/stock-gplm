@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM API", "version": "1.7.0"},
+  "info": {"title": "Stock GPLM API", "version": "1.8.0"},
   "servers": [{"url": "http://127.0.0.1:8766"}],
   "components": {
     "securitySchemes": {
@@ -48,6 +48,10 @@
         "requested_by": {"type": "string"}, "created": {"type": "string", "format": "date-time"},
         "expires": {"type": "string", "format": "date-time"}
       }},
+      "PairedDevice": {"type": "object", "required": ["id", "name", "created", "revoked"], "properties": {
+        "id": {"type": "string"}, "name": {"type": "string"}, "created": {"type": "string", "format": "date-time"},
+        "last_seen": {"type": ["string", "null"], "format": "date-time"}, "revoked": {"type": "boolean"}
+      }},
       "Recommendation": {"type": "object", "required": ["strategy_id", "version", "source_stage", "badge", "target_state", "reasons", "evidence"], "properties": {
         "strategy_id": {"type": "string"}, "version": {"type": "integer", "minimum": 1},
         "source_stage": {"enum": ["Draft", "Backtested", "Shadow", "Active", "Paused", "Retired"]},
@@ -65,6 +69,10 @@
     "/app/today": {"get": {"summary": "Authenticated self-contained Today page", "responses": {"200": {"description": "Today HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/app/stock": {"get": {"summary": "Authenticated self-contained stock page", "responses": {"200": {"description": "Stock HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/app/health": {"get": {"summary": "Authenticated self-contained system health page", "responses": {"200": {"description": "Health HTML"}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/pair": {"post": {"summary": "Exchange a single-use pairing code for a device token", "security": [], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["code", "device_name"], "properties": {"code": {"type": "string"}, "device_name": {"type": "string"}}}}}}, "responses": {"201": {"description": "Token returned once; only its hash is stored"}, "401": {"description": "Wrong, expired, or already-used code"}, "429": {"description": "At most five attempts per minute"}}}},
+    "/api/v1/pairing-code": {"post": {"summary": "Create a ten-minute single-use phone pairing code and QR payload", "responses": {"201": {"description": "Pairing code and QR JSON"}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/devices": {"get": {"summary": "List paired devices and last-seen times", "responses": {"200": {"description": "Paired devices", "content": {"application/json": {"schema": {"type": "object", "properties": {"devices": {"type": "array", "items": {"$ref": "#/components/schemas/PairedDevice"}}}}}}}}}},
+    "/api/v1/devices/{id}/revoke": {"post": {"summary": "Request confirmation to revoke a paired device", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"202": {"description": "Confirmation requested"}, "404": {"description": "Unknown device"}}}},
     "/api/v1/health": {"get": {"summary": "Local readiness history, storage, processes and Oracle collector health", "responses": {"200": {"description": "Healthy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}, "401": {"description": "Unknown or revoked token"}}}},
     "/api/v1/today": {"get": {"summary": "Local-only Today dashboard data", "parameters": [
       {"name": "watchlist", "in": "query", "schema": {"enum": ["nifty200", "nifty50", "my", "fno"], "default": "nifty200"}},

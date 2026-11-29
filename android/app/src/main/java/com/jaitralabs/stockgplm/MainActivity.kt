@@ -1,24 +1,36 @@
 package com.jaitralabs.stockgplm
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -27,7 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val Background = Color(0xFF070B14)
-private val Card = Color(0xFF0E1424)
+private val CardColor = Color(0xFF0E1424)
 private val Border = Color(0xFF1C2640)
 private val TextPrimary = Color(0xFFE6EBF5)
 private val TextMuted = Color(0xFF93A0B8)
@@ -42,7 +54,7 @@ private val StockColors = darkColorScheme(
     secondary = LongColor,
     tertiary = ShadowViolet,
     background = Background,
-    surface = Card,
+    surface = CardColor,
     surfaceVariant = Border,
     onPrimary = TextPrimary,
     onSecondary = Background,
@@ -55,17 +67,44 @@ private val StockColors = darkColorScheme(
 )
 
 private enum class AppTab(val label: String) {
-    Today("Today"),
-    Stocks("Stocks"),
-    Strategies("Strategies"),
-    Health("Health"),
+    Today("Today"), Stocks("Stocks"), Strategies("Strategies"), Health("Health"),
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var tokenStore: SecureTokenStore
+    private lateinit var pcStore: PairedPcStore
+    private val pairingApi = PairingApi()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        tokenStore = SecureTokenStore(this)
+        pcStore = PairedPcStore(this)
         setContent {
-            StockGplmTheme { AppShell() }
+            StockGplmTheme {
+                var paired by remember { mutableStateOf(tokenStore.load() != null) }
+                if (paired) {
+                    AppShell(pcStore.api().orEmpty()) {
+                        tokenStore.clear()
+                        pcStore.clear()
+                        paired = false
+                    }
+                } else {
+                    PairScreen { payload, deviceName, report ->
+                        pairingApi.pair(payload, deviceName) { result ->
+                            runOnUiThread {
+                                result.fold(
+                                    onSuccess = { token ->
+                                        tokenStore.save(token)
+                                        pcStore.saveApi(payload.api)
+                                        paired = true
+                                    },
+                                    onFailure = { report(it.message ?: "Pairing failed") },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -76,14 +115,74 @@ private fun StockGplmTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun AppShell() {
+private fun PairScreen(onPair: (PairingPayload, String, (String) -> Unit) -> Unit) {
+    var pasted by remember { mutableStateOf("") }
+    var pcUrl by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    var pairing by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier.fillMaxSize().background(Background).padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth().sizeIn(maxWidth = 560.dp),
+            colors = CardDefaults.cardColors(containerColor = CardColor),
+        ) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("Pair Stock GPLM", style = MaterialTheme.typography.headlineSmall)
+                Text("On the PC, open Health → Pair a phone. Paste the QR JSON below.", color = TextMuted)
+                OutlinedTextField(
+                    value = pasted,
+                    onValueChange = { pasted = it },
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 88.dp),
+                    label = { Text("Pairing JSON or code") },
+                    minLines = 3,
+                )
+                OutlinedTextField(
+                    value = pcUrl,
+                    onValueChange = { pcUrl = it },
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 44.dp),
+                    label = { Text("PC URL (only when pasting a code)") },
+                    singleLine = true,
+                )
+                Text(
+                    "Camera scanning TODO: CameraX and ML Kit are not in the cached dependency catalog.",
+                    color = TextMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (message.isNotBlank()) Text(message, color = ShortColor)
+                Button(
+                    enabled = !pairing && pasted.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 44.dp),
+                    onClick = {
+                        try {
+                            val payload = PairingPayloadParser.parse(pasted, pcUrl)
+                            pairing = true
+                            message = "Pairing…"
+                            onPair(payload, "${Build.MANUFACTURER} ${Build.MODEL}".trim()) { error ->
+                                pairing = false
+                                message = error
+                            }
+                        } catch (error: IllegalArgumentException) {
+                            message = error.message ?: "Invalid pairing details"
+                        } catch (error: IllegalStateException) {
+                            message = error.message ?: "Invalid pairing details"
+                        }
+                    },
+                ) { Text("Pair") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppShell(pairedPc: String, onUnpair: () -> Unit) {
     var selectedIndex by remember { mutableIntStateOf(0) }
     val tabs = AppTab.entries
-
     Scaffold(
         containerColor = Background,
         bottomBar = {
-            NavigationBar(containerColor = Card) {
+            NavigationBar(containerColor = CardColor) {
                 tabs.forEachIndexed { index, tab ->
                     NavigationBarItem(
                         modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp),
@@ -103,22 +202,39 @@ private fun AppShell() {
             }
         },
     ) { padding ->
-        PlaceholderScreen(
-            title = tabs[selectedIndex].label,
-            modifier = Modifier.padding(padding),
-        )
+        if (tabs[selectedIndex] == AppTab.Health) {
+            SettingsScreen(pairedPc, onUnpair, Modifier.padding(padding))
+        } else {
+            PlaceholderScreen(tabs[selectedIndex].label, Modifier.padding(padding))
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(pairedPc: String, onUnpair: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxSize().background(Background)
+            .verticalScroll(rememberScrollState()).padding(20.dp),
+    ) {
+        Text("Health & settings", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(16.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = CardColor), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Paired PC", color = TextMuted)
+                Text(pairedPc.ifBlank { "Stock GPLM PC" })
+                Text("The device token is encrypted by a non-exportable Android Keystore key.", color = TextMuted)
+                Button(modifier = Modifier.sizeIn(minHeight = 44.dp), onClick = onUnpair) { Text("Unpair") }
+            }
+        }
     }
 }
 
 @Composable
 private fun PlaceholderScreen(title: String, modifier: Modifier = Modifier) {
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Background),
+        modifier = modifier.fillMaxSize().background(Background),
         contentAlignment = Alignment.Center,
     ) {
         Text(text = title, color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
     }
 }
-

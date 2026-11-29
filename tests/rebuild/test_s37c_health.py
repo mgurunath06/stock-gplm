@@ -11,6 +11,9 @@ class _Tokens:
     def verify_identity(self, token: str) -> str | None:
         return "test-device" if token == "token" else None
 
+    def devices(self) -> list[dict[str, str]]:  # S39 lists paired devices on the health page
+        return []
+
 
 class _Supervisor:
     def __init__(self) -> None:
