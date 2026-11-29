@@ -41,7 +41,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 from . import notify as NT
 from . import strategy_dsl as dsl
 from .strategy_engine import EntryExitEvaluation, evaluate_entry_exit, exit_for
-from .strategy_library import StrategyLibrary
+from .strategy_library import StrategyConfigError, StrategyLibrary
 from .trace import build_trace
 from ..m54.backtest import LaneMarket
 
@@ -262,7 +262,7 @@ def confidence(trades: Sequence[float], conflict: bool) -> dict[str, Any]:
 
 
 def load_strats(roots: list[Path], strategy_home: Path) -> tuple[list[dict[str, Any]], Any]:
-    """Active library strategies supported by Live Lab, plus the single loaded inventory.
+    """Shadow and Active library strategies supported by Live Lab, plus the single loaded inventory.
 
     Intraday evaluation remains on completed minute-derived bars. Daily strategies are evaluated separately
     against the local completed-day store; daily HTF expressions are allowed because Live Lab constructs a
@@ -272,7 +272,7 @@ def load_strats(roots: list[Path], strategy_home: Path) -> tuple[list[dict[str, 
     lib = StrategyLibrary(live_roots, strategy_home).load(record=False)
     strats = []
     for sid, s in sorted(lib.strategies.items()):
-        if not (s.state == "Active" and s.enabled and not s.blocked
+        if not (s.state in {"Shadow", "Active"} and s.enabled and not s.blocked
                 and s.direction in ("long", "short") and s.entry_node is not None):
             continue
         needs = dsl.requirements(s.entry_node)
@@ -291,6 +291,7 @@ def live_strategy(definition: Any, needs: dict[str, Any] | None = None) -> dict[
             "tfs": set(definition.timeframes) & SIGNAL_TFS,
             "node": dsl.substitute(definition.entry_node, defaults) if defaults else definition.entry_node,
             "definition": definition, "params": defaults,
+            "state": definition.state,
             "stop_atr": ex.get("stop_atr"), "target_atr": ex.get("target_atr"),
             "max_hold": int(ex.get("max_hold_bars") or 12), "apply": definition.applies,
             "dir": definition.direction, "exit": ex,
@@ -487,8 +488,8 @@ def group_rows(alerts: list[dict[str, Any]], setups: dict[str, dict[str, Any]],
                     "confidence": (self_setups.get(key) or {}).get("confidence") or {},
                     "bear_now": bear[a0["symbol"]].get(a0["tf"], 0),
                     "conflict": bool(st.get("OPEN")) and bear[a0["symbol"]].get(a0["tf"], 0) > 0,
-                    "items": [{k: x[k] for k in ("strategy", "name", "stop", "target", "state", "closed", "pnl_pct",
-                                                 "exit")} for x in xs]})
+                    "items": [{k: x.get(k) for k in ("strategy", "name", "strategy_state", "stop", "target", "state",
+                                                   "closed", "pnl_pct", "exit")} for x in xs]})
     out.sort(key=lambda r: (r["bar"], r["n"]), reverse=True)
     per: dict[str, int] = defaultdict(int)
     keep = []
@@ -562,9 +563,12 @@ class Lab:
         if self.events_path.exists():  # a restart rebuilds alerts by replay; keep the old log, never append twice
             self.events_path.rename(out / f"events-{now_ist():%H%M%S}.jsonl")
         live_roots = [root for root in roots if root.name.casefold() != "parked"]
-        # main() always passes the real home; without one (tests, embedding) no strategy reads as Active, which is
-        # the safe direction: nothing alerts rather than an unvetted strategy alerting.
-        self.strats, inventory = load_strats(live_roots, strategy_home or (out / "_no-strategy-home"))
+        # main() always passes the real home; without one (tests, embedding) no strategy reads as Shadow/Active.
+        self.strategy_roots = live_roots
+        self.strategy_home = strategy_home or (out / "_no-strategy-home")
+        self.strategy_library = StrategyLibrary(live_roots, self.strategy_home)
+        self.pending_strategy_effective: dict[str, str] = {}
+        self.strats, inventory = load_strats(live_roots, self.strategy_home)
         self.strategy_deployment: dict[str, Any] = {
             "defined_expanded": len(inventory.strategies),
             "deployed": len(self.strats),
@@ -576,6 +580,22 @@ class Lab:
         # bearish (short) strategies are WARNINGS only in PRD v1 (cash equity, long-only): no paper trade
         self.bear: dict[str, dict[str, int]] = defaultdict(dict)          # symbol -> tf -> firing now
         self.bear_events: list[dict[str, Any]] = []                        # rising edges today
+
+    def reload_strategies_for_bar(self, bar: str) -> bool:
+        """Apply persisted lifecycle changes only when their first eligible candle is evaluated."""
+        pending = getattr(self, "pending_strategy_effective", {})
+        due = {sid for sid, effective in pending.items() if _bar_key(bar) >= _bar_key(effective)}
+        if not due:
+            return False
+        self.strats, inventory = load_strats(self.strategy_roots, self.strategy_home)
+        for sid in due:
+            pending.pop(sid, None)
+        self.strategy_deployment.update(
+            defined_expanded=len(inventory.strategies),
+            deployed=len(self.strats),
+            blocked_missing_data_or_engine=sum(bool(s.blocked) for s in inventory.strategies.values()),
+        )
+        return True
 
     def update_watchlists(self, action: str, name: str, symbol: str = "", new_name: str = "") -> dict[str, Any]:
         name, new_name = name.strip(), new_name.strip()
@@ -790,6 +810,7 @@ class Lab:
             last = f["label"].iloc[-1]
             if self.evaluated_until.get((sym, tf)) == last:
                 continue
+            self.reload_strategies_for_bar(str(last))
             first_time = (sym, tf) not in self.evaluated_until
             self.evaluated_until[(sym, tf)] = last
             ctx = self.strategy_context(sym, tf, f, live=True)
@@ -798,6 +819,7 @@ class Lab:
             added: list[dict[str, Any]] = []
             masks: dict[str, tuple[np.ndarray, dict[str, Any], EntryExitEvaluation]] = {}
             bear_rising = 0
+            bear_states: set[str] = set()
             for s in self.strats:
                 if tf not in s["tfs"] or not s["apply"](sym, tf):
                     continue
@@ -815,8 +837,10 @@ class Lab:
                     if rising:
                         decision_trace = build_trace(s["definition"], ctx, len(f) - 1, str(last))
                         bear_rising += 1
+                        bear_states.add(s.get("state", "Active"))
                         self.bear_events.append({"symbol": sym, "tf": tf, "bar": last, "strategy": s["id"],
                                                  "name": s["name"], "close": round(close, 2), "catch_up": catch_up,
+                                                 "strategy_state": s.get("state", "Active"),
                                                  "created": now_ist().strftime("%H:%M:%S"),
                                                  "trace": decision_trace})
                         self.log("BEARISH", self.bear_events[-1])
@@ -841,6 +865,7 @@ class Lab:
                     if alert is None:
                         decision_trace = build_trace(s["definition"], ctx, signal_i, bar_label)
                         self.add_alert({"symbol": sym, "tf": tf, "strategy": s["id"], "name": s["name"],
+                                        "strategy_state": s.get("state", "Active"),
                                         "bar": bar_label, "entry": round(float(entry), 2) if entry is not None else None,
                                         "reference_entry": round(reference_entry, 2),
                                         "stop": round(stop, 2) if stop is not None else None,
@@ -879,23 +904,24 @@ class Lab:
             self.signals[sym][tf] = firing
             self.bear[sym][tf] = bearish
             ts = now_ist().strftime("%H:%M:%S")
-            if added:
+            active_added = [alert for alert in added if alert.get("strategy_state") == "Active"]
+            if active_added:
                 prof = ((self.behaviour.get("profiles") or {}).get(sym) or {}).get("W") or {}
                 chg = next((c for c in self.behaviour.get("changes", []) if c["symbol"] == sym
                             and c["status"] == "CONFIRMED"), None)
                 ctx = {"week": prof.get("label"), "change": f"{chg['phrase']} since {chg['since']}" if chg else None,
                        "bear": bearish}
                 trades: list[float] = []
-                for a_ in added:
+                for a_ in active_added:
                     _, _, evaluated = masks[a_["strategy"]]
                     trades += [float(trade["net_return"]) * 100 for trade in evaluated.trades
                                if trade["exit_reason"] not in {"OPEN_END", "PENDING_ENTRY"}]
                 live = confidence(trades, conflict=bearish > 0)
                 live["sessions"] = int(f["session"].nunique())
-                rrs = [sd_["target_atr"] / sd_["stop_atr"] for a_ in added
+                rrs = [sd_["target_atr"] / sd_["stop_atr"] for a_ in active_added
                        if (sd_ := (masks.get(a_["strategy"]) or (None, None, None))[1]) and sd_.get("stop_atr")
                        and sd_.get("target_atr")]
-                ev = self.evidence.lookup([a_["strategy"] for a_ in added], sym, tf,
+                ev = self.evidence.lookup([a_["strategy"] for a_ in active_added], sym, tf,
                                           min(rrs) if rrs else None, bearish > 0) if self.evidence else None
                 if ev:
                     conf = ev | {"live": {k: live.get(k) for k in ("label", "n", "p", "avg", "sessions")}}
@@ -903,17 +929,22 @@ class Lab:
                     conf = live | {"basis": "LIVE_REPLAY_ONLY",
                                    "label": "NO_EVIDENCE" if live["label"] == "NO_EVIDENCE" else "LOW"}
                 ctx["confidence"] = conf
-                st, n = NT.setup(sym, tf, k, last, added, applicable, close, ctx, catch_up, ts)
+                st, n = NT.setup(sym, tf, k, last, active_added, applicable, close, ctx, catch_up, ts)
+                st["strategy_states"] = ["Active"]
+                n.setdefault("data", {})["strategy_states"] = ["Active"]
                 self.setups[st["key"]] = st
                 self.add_note(n)
             if bear_rising:
-                self.add_note(NT.bearish(sym, tf, last, bear_rising, bearish, close, catch_up, ts))
+                note = NT.bearish(sym, tf, last, bear_rising, bearish, close, catch_up, ts)
+                note.setdefault("data", {})["strategy_states"] = sorted(bear_states)
+                self.add_note(note)
             if bear_rising:
                 for st in self.setups.values():
                     if st["symbol"] == sym and st["tf"] == tf and st["state"] == "OPEN" and not st["conflict_noted"]:
                         st["conflict_noted"] = True
                         self.add_note(NT.conflict(st, bearish, close, ts) | {"data": {
-                            "setup": st["key"], "tf": tf, "n": st["n"], "bear": bearish, "catch_up": catch_up}})
+                            "setup": st["key"], "tf": tf, "n": st["n"], "bear": bearish, "catch_up": catch_up,
+                            "strategy_states": st.get("strategy_states", ["Active"])}})
             self.last_eval[sym] = now_ist().strftime("%H:%M:%S")
 
     def add_alert(self, a: dict[str, Any]) -> None:
@@ -953,9 +984,15 @@ class Lab:
                 old = bar["t"] < (now_ist() - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M")
                 n = NT.outcome(st, why, px, bar["t"][11:16], now_ist().strftime("%H:%M:%S"))
                 n["data"]["catch_up"] = old or st["catch_up"]
+                n["data"]["strategy_states"] = st.get("strategy_states", ["Active"])
                 self.add_note(n)
 
     def add_note(self, n: dict[str, Any]) -> None:
+        # This is the single notification/publish choke point. Shadow evaluation is visible in recorded
+        # signals and traces, but a note sourced only from Shadow strategies must never reach a device.
+        strategy_states = set((n.get("data") or {}).get("strategy_states") or [])
+        if strategy_states and "Active" not in strategy_states:
+            return
         n["ts"] = n.get("ts") or now_ist().strftime("%H:%M:%S")
         self.notes.append(n)
         del self.notes[:-400]
@@ -1311,6 +1348,8 @@ class Lab:
             for tf, frame, keep_sessions in frames:
                 if len(frame) < 30:
                     continue
+                last_bar = str(frame["session"].iloc[-1]) if tf in {"1d", "1w", "1mo"} else str(frame["label"].iloc[-1])
+                self.reload_strategies_for_bar(last_bar)
                 ctx = self.strategy_context(sym, tf, frame)
                 sessions = sorted(frame["session"].unique())[-keep_sessions:]
                 start = max(1, int(frame.index[frame["session"].isin(sessions)][0]))
@@ -1348,6 +1387,7 @@ class Lab:
                         rows.append({
                             "key": f"{sym}|{tf}|{s['id']}|{label}", "symbol": sym, "tf": tf,
                             "date": signal_day, "bar": label, "strategy": s["id"], "name": s["name"],
+                            "strategy_state": s.get("state", "Active"),
                             "source": s["source"], "side": "BUY" if s["dir"] == "long" else "BEARISH_WARNING",
                             "signal_close": round(float(frame["close"].iloc[i]), 2), "entry": round(entry, 2),
                             "entry_basis": ("SIGNAL_CLOSE_REFERENCE" if reason == "PENDING_ENTRY" else
@@ -1386,7 +1426,9 @@ class Lab:
             if key in self.algorithm_notified:
                 continue
             self.algorithm_notified.add(key)
-            self.add_note(NT.algorithm(row, catch_up=not before_open, ts=ts))
+            note = NT.algorithm(row, catch_up=not before_open, ts=ts)
+            note.setdefault("data", {})["strategy_states"] = [row.get("strategy_state", "Active")]
+            self.add_note(note)
 
     def compute_behaviour(self) -> None:
         from . import behaviour as BH
@@ -1751,6 +1793,58 @@ def why_response(lab: Lab, query: dict[str, Any]) -> dict[str, Any]:
             "first_failing_condition": decision_trace["first_failing_condition"]}
 
 
+def _bar_key(value: str) -> str:
+    """Comparable candle key: live labels use "YYYY-MM-DD HH:MM", effective bars "YYYY-MM-DDTHH:MM", and daily
+    sessions "YYYY-MM-DD" (a daily candle completes at the 15:30 close)."""
+    text = str(value).replace("T", " ")
+    return (text + " 15:30" if len(text) == 10 else text)[:16]
+
+
+def next_strategy_bar(clock: datetime | None = None) -> str:
+    """Return the first one-minute candle start strictly after the click time."""
+    value = clock or now_ist()
+    return (value.replace(second=0, microsecond=0) + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M")
+
+
+def strategies_response(lab: Lab) -> dict[str, Any]:
+    """Pure GET /api/strategies handler used by HTTP and focused tests."""
+    inventory = lab.strategy_library.load(record=False)
+    saved = lab.strategy_library.state().get("strategies") or {}
+    rows = []
+    for sid, strategy in sorted(inventory.strategies.items()):
+        transitions = (saved.get(sid) or {}).get("transitions") or []
+        rows.append({
+            "id": sid,
+            "name": strategy.doc.get("name") or sid,
+            "direction": strategy.direction,
+            "timeframes": strategy.timeframes,
+            "state": strategy.state,
+            "version": strategy.version,
+            "last_transition": transitions[-1] if transitions else None,
+        })
+    return {"strategies": rows}
+
+
+def strategy_transition_response(lab: Lab, strategy_id: str, body: dict[str, Any],
+                                 clock: datetime | None = None) -> tuple[int, dict[str, Any]]:
+    """Pure POST /api/strategies/<id>/state handler; runtime reload remains candle-boundary delayed."""
+    effective = next_strategy_bar(clock)
+    try:
+        record = lab.strategy_library.transition(
+            strategy_id,
+            str(body.get("to_state", "")),
+            effective_from_bar=effective,
+            actor="owner",
+            reason=str(body.get("reason", "")),
+        )
+    except StrategyConfigError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+    if not hasattr(lab, "pending_strategy_effective"):
+        lab.pending_strategy_effective = {}
+    lab.pending_strategy_effective[strategy_id] = effective
+    return 200, {"ok": True, "transition": record.as_dict()}
+
+
 def handler_for(lab: Lab):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a: Any) -> None:
@@ -1851,6 +1945,12 @@ def handler_for(lab: Lab):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(body)
+            elif self.path == "/api/strategies":
+                body = json.dumps(strategies_response(lab)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
             elif self.path == "/api/behaviour":
                 body = json.dumps(lab.behaviour, default=str).encode()
                 self.send_response(200)
@@ -1907,6 +2007,18 @@ def handler_for(lab: Lab):
                 return
             if self.role() != "owner" and self.path == "/api/explain":
                 log_access(self, "EXPLAIN", str(body.get("key", "")), user=getattr(self, "user", None))
+            strategy_match = re.fullmatch(r"/api/strategies/([^/]+)/state", self.path)
+            if strategy_match:
+                from urllib.parse import unquote
+                status, res = strategy_transition_response(lab, unquote(strategy_match.group(1)), body)
+                data = json.dumps(res).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(data)
+                if status == 200:
+                    lab.publish({"type": "tick"})
+                return
             if self.path == "/api/login":
                 res = ctl("login", stdin=str(body.get("code", "")))
                 if res.get("ok"):

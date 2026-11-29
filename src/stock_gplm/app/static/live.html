@@ -95,6 +95,8 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .pop{position:fixed;top:50px;right:10px;width:min(440px,calc(100% - 20px));max-height:78vh;overflow:auto;background:var(--panel);border:1px solid var(--line2);box-shadow:var(--shadow);z-index:20;display:none}
 .pop.on{display:block}.pop .ph{position:sticky;top:0;background:var(--panel);z-index:2}.pop label{display:block;margin:6px 12px}
 .nl li{display:block}.nl .ti{color:var(--strong);font-weight:500}.nl .ac{margin-top:2px}
+.strategy-list{display:grid;gap:6px;padding:8px 12px}.strategy-row{display:grid;grid-template-columns:minmax(150px,1fr) auto;gap:6px 10px;padding:8px;border:1px solid var(--line2);background:var(--panel2)}
+.strategy-row .strategy-actions{display:flex;gap:4px;align-items:center;flex-wrap:wrap}.strategy-row small{grid-column:1/-1}.strategy-row button{min-height:28px;padding:3px 8px}
 #toast{position:fixed;bottom:34px;left:50%;transform:translateX(-50%);background:var(--strong);color:var(--bg);padding:6px 14px;border-radius:3px;display:none;z-index:30;font-size:12px}
 .signals-pane{flex:1.35;min-height:220px}.daily-pane{flex:1;min-height:170px;max-height:310px}.activity-pane{flex:.55;min-height:100px}
 .daily-pane.is-empty,.activity-pane.is-empty{flex:0 0 72px;min-height:72px}.p-wl.is-empty{align-self:start;max-height:130px}
@@ -144,6 +146,7 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
   .status{font-size:10.5px;height:26px;padding-bottom:env(safe-area-inset-bottom)}
   #toast{bottom:40px;max-width:calc(100% - 24px)}
 }
+@media (max-width:600px){.strategy-row{grid-template-columns:1fr}.strategy-row .strategy-actions{grid-column:1}.strategy-list{padding:8px}}
 .mkt{overflow-x:auto;min-width:0}.ix{flex-shrink:0}.kpi p{font-size:12px;line-height:1.5;margin:8px 0 0}#behRows p{max-width:330px;font-size:12px;line-height:1.5;color:var(--mute)}
 .screen-results{display:grid;grid-template-columns:minmax(0,1fr) minmax(360px,1fr);gap:8px;min-height:0}.screen-results>.pane{min-width:0}#inlineScreenPane{display:flex;flex-direction:column;min-height:420px}@media(max-width:900px){.screen-results{grid-template-columns:1fr;overflow:auto}.screen-results>.pane{min-height:260px}#tab-screen{overflow:auto}}
 </style>
@@ -260,6 +263,8 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 
 <div class="pop" id="bellPop"><div class="ph"><h2>Notifications</h2><span class="sp"></span><label class="mute" style="margin:0"><input type="checkbox" id="bellAll"> All, not only mine</label></div><ul class="ev nl" id="bellList"></ul></div>
 <div class="pop" id="setPop"><div class="ph"><h2>Settings</h2></div>
+  <div class="sec owner-only">Live strategies</div>
+  <div id="strategyList" class="strategy-list owner-only"><small>Loading strategies...</small></div>
   <div class="sec">Notifications</div>
   <label><input type="radio" name="mode" value="digest"> Digest: one summary per completed bar</label>
   <label><input type="radio" name="mode" value="each"> Each setup</label>
@@ -329,6 +334,10 @@ function handleNotes(list){NOTES=list;const fresh=list.filter(n=>n.id>lastNote);
 const KTAG={SETUP:['BUY','up'],BEARISH:['BEARISH','dn'],ALGORITHM:['ALGO','up'],OUTCOME:['RESULT','acc'],CONFLICT:['CONFLICT','warn'],BEHAVIOUR:['BEHAVIOUR',''],INTRADAY:['INTRADAY',''],SYSTEM:['SYSTEM','dn']};
 function renderBell(){$('bellN').textContent=unread||'';$('bellN').style.display=unread?'':'none';if(!$('bellPop').classList.contains('on'))return;const all=$('bellAll').checked;
   $('bellList').innerHTML=NOTES.filter(n=>all||mine(n)).slice().reverse().slice(0,80).map(n=>{const [t,c]=KTAG[n.kind]||[n.kind,''];return `<li onclick="${n.symbol?`select('${n.symbol}',true)`:''}"><span class=tm>${(n.ts||'').slice(0,5)}</span><div class=tx><span class="tag ${c}">${t}</span> <span class=ti>${plain(n.title)}</span><br><small style="white-space:pre-line">${plain(n.body)}</small><div class=ac>${plain(n.action)}</div>${n.kind==='SETUP'?`<button style="margin-top:4px" onclick="event.stopPropagation();$('bellPop').classList.remove('on');explainSym('${n.symbol}','${n.key}')">Explain</button>`:''}</div></li>`}).join('')||'<li class=mute>No notifications yet.</li>'}
+const NEXT_STATE={Draft:['Backtested','Retired'],Backtested:['Shadow','Retired'],Shadow:['Active','Paused','Retired'],Active:['Paused','Retired'],Paused:['Shadow','Active','Retired'],Retired:[]};
+const html=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function loadStrategies(){if(ROLE!=='owner')return;const box=$('strategyList');try{const d=await (await fetch('/api/strategies',{cache:'no-store'})).json();box.innerHTML=(d.strategies||[]).map(s=>`<div class="strategy-row"><div><b>${html(s.name)}</b> <span class="tag">${html(s.state)}</span></div><div class="strategy-actions">${(NEXT_STATE[s.state]||[]).map(to=>`<button data-id="${html(s.id)}" data-to="${to}">${to}</button>`).join('')}</div><small>${html(s.id)} · ${html(s.direction)} · ${s.timeframes.map(html).join(', ')} · v${s.version}${s.last_transition?` · last ${html(s.last_transition.from_state)} → ${html(s.last_transition.to_state)}`:''}</small></div>`).join('')||'<small>No strategies found.</small>';box.querySelectorAll('button[data-id]').forEach(b=>b.onclick=()=>changeStrategy(b.dataset.id,b.dataset.to))}catch(e){box.innerHTML='<small class="dn">Could not load strategies.</small>'}}
+async function changeStrategy(id,to){const reason=(prompt(`Reason for ${id} → ${to}`)||'').trim();if(!reason)return;const r=await post(`/api/strategies/${encodeURIComponent(id)}/state`,{to_state:to,reason});if(!r.ok)return toast(r.error||'State change refused');toast(`${id} will become ${to} from the next candle`);await loadStrategies()}
 /* ---------------- top bar + status ---------------- */
 const INAME={NIFTY:'NIFTY 50',BANKNIFTY:'BANK NIFTY',INDIAVIX:'INDIA VIX'};const ISIX=s=>s in INAME;
 function renderTop(){const m=S.market||{},ix=m.indices||{},b=m.breadth||{};
@@ -522,7 +531,7 @@ $('resetFilters').onclick=()=>{$('fMin').value=1;$('fBars').value='day';$('fClos
 ['hMin','hOpen','hSym'].forEach(i=>$(i).oninput=()=>S&&renderHist());$('onlyChg').onchange=renderBeh;
 $('wlT').onclick=()=>{$('wlT').classList.add('on');$('wlH').classList.remove('on');$('wlBody').style.display='';$('heatBody').style.display='none'};
 $('wlH').onclick=()=>{$('wlH').classList.add('on');$('wlT').classList.remove('on');$('wlBody').style.display='none';$('heatBody').style.display=''};
-$('gear').onclick=()=>{loadSet();$('bellPop').classList.remove('on');$('setPop').classList.toggle('on')};$('closeSet').onclick=()=>$('setPop').classList.remove('on');
+$('gear').onclick=()=>{loadSet();loadStrategies();$('bellPop').classList.remove('on');$('setPop').classList.toggle('on')};$('closeSet').onclick=()=>$('setPop').classList.remove('on');
 $('saveSet').onclick=()=>{CFG={mode:document.querySelector('input[name=mode]:checked')?.value||'digest',minN:+$('minN').value||1,onlySyms:$('onlySyms').value,...Object.fromEntries(TFK.map(k=>[k,$(k).checked])),desk:$('desk').checked,sound:$('sound').checked,onTarget:$('onTarget').checked,onBehav:$('onBehav').checked,onConflict:$('onConflict').checked,intra:$('intra').value};
   try{localStorage.setItem('gplmNotify',JSON.stringify(CFG))}catch(e){}if(CFG.desk&&window.Notification&&Notification.permission==='default')Notification.requestPermission();$('setPop').classList.remove('on');toast('Settings saved')};
 $('bell').onclick=()=>{$('setPop').classList.remove('on');$('bellPop').classList.toggle('on');unread=0;renderBell()};$('bellAll').onchange=renderBell;
