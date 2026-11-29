@@ -114,6 +114,32 @@ def conflict(s: dict[str, Any], bear_n: int, last: float | None, ts: str) -> dic
                 "warn", s["key"], {"setup": s["key"], "tf": s["tf"], "n": s["n"], "bear": bear_n}, ts)
 
 
+def bearish(symbol: str, tf: str, bar: str, new_n: int, total_n: int, close: float, catch_up: bool,
+            ts: str) -> dict[str, Any]:
+    """Direct warning for newly firing short-side rules; cash-equity execution remains long-only."""
+    key = f"bear|{symbol}|{tf}|{bar}"
+    title = f"{symbol} - BEARISH warning ({tf}) - {total_n} firing"
+    body = (f"{new_n} bearish rule{'s' if new_n != 1 else ''} started on the completed {bar} bar - "
+            f"reference close {_f(close)}" + (" - catch-up" if catch_up else ""))
+    return note("BEARISH", symbol, title, body,
+                "Warning only for NSE cash equity: avoid fresh longs or review stops; no short order is placed.",
+                "warn", key, {"n": total_n, "new": new_n, "tf": tf, "catch_up": catch_up}, ts)
+
+
+def algorithm(row: Mapping[str, Any], catch_up: bool, ts: str) -> dict[str, Any]:
+    """Next-open notification for daily, weekly, monthly and tuned algorithm signals."""
+    side = "BUY" if row.get("side") == "BUY" else "BEARISH"
+    source = "tuned agent" if row.get("source") == "AGENT" else "strategy"
+    title = f"{row['symbol']} - {side} {row['tf']} {source}: {row['name']}"
+    body = (f"Signal candle {row['bar']} - reference close {_f(row.get('signal_close'))} - "
+            f"next-open entry is not known yet" + (" - catch-up" if catch_up else ""))
+    action = ("Paper signal: review at the next market open; no order is placed."
+              if side == "BUY" else "Bearish warning only: avoid fresh longs or review existing risk.")
+    return note("ALGORITHM", row["symbol"], title, body, action, "normal", row["key"],
+                {"n": 1, "tf": row["tf"], "side": side, "source": row.get("source"),
+                 "catch_up": catch_up}, ts)
+
+
 def behaviour(change: Mapping[str, Any], ts: str) -> dict[str, Any]:
     up = change.get("effect", 0) > 0
     hint = {"ret": "Favour setups in the new direction; treat opposite signals with caution.",

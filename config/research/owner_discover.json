@@ -1,0 +1,44 @@
+{
+ "_doc": "owner_discover.py (owner 2026-11-24): what makes a bullish EMA13xEMA20 cross (15m, completed candle) lead to a useful move, and when is it tradeable after costs. Longs only; no re-entries, no shorts in this run.",
+ "timeframe": "15m",
+ "plans_config": "config/research/owner_plans.json",
+ "plans": ["T2R", "T200", "PT200", "TRAIL_CLOSE"],
+ "move": {
+  "_doc": "Move labels from the EXECUTABLE entry (next open), candles t+1..t+H. Favourable-first = +fav_atr ATR reached before -adv_atr ATR (both in the same candle = adverse first, conservative). Buckets on the primary horizon, defined before any evaluation: FAIL = adverse first or MFE < small_atr; SMALL = favourable first and small_atr <= MFE < big_atr; BIG = favourable first and MFE >= big_atr. ATR = ATR(14) at the cross candle.",
+  "horizons": [8, 26, 52], "primary": 26, "fav_atr": 1.0, "adv_atr": 1.0, "small_atr": 1.0, "big_atr": 3.0
+ },
+ "features": {
+  "_doc": "Catalogue of decision-time features (all from completed candles; higher timeframes = closed 60m bars and previous sessions; same-time-of-day volume baseline uses earlier sessions only). Missing inputs stay missing (a condition on a missing value is false).",
+  "vp_bars": 125, "vp_bins": 24, "tod_sessions": 20, "tod_min_sessions": 5,
+  "exclude": []
+ },
+ "data_quality": {
+  "_doc": "Derived-research exclusions; raw provider files remain untouched. ETF-like symbols are excluded by the existing versioned heuristic. A >20% close discontinuity invalidates labels spanning it and requires 200 clean 15m candles before features are usable. Filled plans whose initial risk is less than 3x estimated round-trip costs are non-executable and excluded, preventing tick-sized stops from creating hundreds of R of cost/gap distortion.",
+  "exclude_etf_heuristic": true, "max_abs_close_gap": 0.20, "clean_warmup_bars": 200,
+  "min_risk_cost_multiple": 3.0
+ },
+ "search": {
+  "_doc": "Bounded beam search per walk-forward cutoff. Thresholds = training quantiles. singles -> top_singles -> pairs -> top_pairs x top_singles triples. min_support = crosses (move) / eligible trades (trade). max_frac = a rule may not cover more than this share of crosses. z_select = lower-bound z used to RANK rules on training data.",
+  "quantiles": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+  "max_depth": 3, "top_singles": 60, "top_pairs": 60, "keep": 12,
+  "min_support_move": 60, "min_support_trade": 40, "max_frac": 0.7, "z_select": 1.0,
+  "recency_decay_sessions": 100, "recency_power": 2
+ },
+ "walk_forward": {
+  "_doc": "Monthly cutoffs. Training = crosses whose move label / trade outcome was known before the cutoff. Rules + plan frozen, then scored on the next month.",
+  "step": "month", "min_train_months": 3
+ },
+ "model": {
+  "_doc": "Causal multi-task neural model fitted independently at every walk-forward cutoff. It predicts BIG-move probability and net R for every eligible plan. With --device cuda all optimization runs on CUDA; no silent CPU fallback. The readable rule search remains separate.",
+  "enabled": true, "hidden": [128, 64], "epochs": 120, "batch_size": 8192,
+  "learning_rate": 0.003, "l2": 0.0001, "trade_loss_weight": 1.0,
+  "min_train_move": 200, "min_train_plan": 100, "move_select_quantile": 0.7,
+  "min_expected_r": 0.05, "clip_r": 4.0, "seed": 17
+ },
+ "survival": {
+  "_doc": "A rule signature (features + directions + plan) survives when its pooled out-of-sample result passes all checks. alpha is split over the number of signatures scored out of sample (Bonferroni).",
+  "min_windows": 3, "min_oos_trades": 30, "alpha": 0.05, "min_positive_window_share": 0.6,
+  "random_draws": 300, "seed": 7
+ },
+ "report": {"examples": 10, "exploratory": 15}
+}

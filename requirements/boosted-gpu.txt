@@ -1,0 +1,2 @@
+# GPU boosted trees for cross_profit_model.py. Verified on Python 3.12 / Windows / CUDA 13.3.
+xgboost>=3.4,<3.5

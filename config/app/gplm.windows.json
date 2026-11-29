@@ -15,6 +15,9 @@
       "H:\\Guru\\Learning\\StockGLPM\\data\\raw\\shoonya\\NSE\\minute",
       "H:\\Guru\\Learning\\StockGLPM\\data\\raw\\shoonya-minute\\NSE"
     ],
+    "minute_derived_roots": [
+      "H:\\Guru\\Learning\\StockGLPM\\data\\derived\\live-stream-minute\\NSE"
+    ],
     "real_raw_tree": "H:\\Guru\\Learning\\StockGLPM\\data\\raw",
     "session_first_bar": "09:15",
     "session_last_bar": "15:29",

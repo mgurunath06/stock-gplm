@@ -57,7 +57,7 @@ def normalize_symbol(symbol: str) -> str:
 def list_symbols(settings: Settings, exclude_etf: bool = True) -> dict[str, Any]:
     """Every collected ``-EQ`` directory (daily or minute). Survivorship-biased: current directories only."""
     names: set[str] = set()
-    for root in (settings.daily_root, *settings.minute_roots):
+    for root in (settings.daily_root, *settings.analysis_minute_roots):
         if root.is_dir():
             names |= {d.name for d in root.iterdir() if d.is_dir() and d.name.endswith("-EQ")}
     etf_path = REPO / "config" / "m37" / "etf-symbol-heuristic.json"
@@ -265,6 +265,52 @@ class Ingestor:
         from .corp_actions import apply
         return apply(self._ingest_raw(symbol, use_minute=use_minute))
 
+    def ingest_recent_minute(self, symbol: str, sessions: int) -> SymbolData:
+        """Validate and compose only the newest bounded minute sessions for an interactive screen.
+
+        This never edits provider files and still uses the normal per-file validator, parsed cache,
+        duplicate handling, issue ledger and corporate-action adapter. It deliberately avoids cataloguing
+        years of unrelated minute sessions when the caller needs only recent indicator warmup.
+        """
+        from .corp_actions import apply
+        symbol = normalize_symbol(symbol)
+        keep = min(120, max(1, int(sessions)))
+        names = [symbol] + [a for a in _aliases(symbol) if a != symbol]
+        paths: dict[str, list[Path]] = {}
+        for root, mdir in ((r, r / n) for r in self.s.analysis_minute_roots for n in names):
+            if not mdir.is_dir():
+                continue
+            for path in mdir.iterdir():
+                match = _MINUTE.fullmatch(path.name)
+                if match:
+                    paths.setdefault(match.group(1), []).append(path)
+        wanted = sorted(paths)[-keep:]
+        by_session: dict[str, list[dict[str, Any]]] = {}
+        for session in wanted:
+            by_session[session] = [self._minute_partition(path, symbol, session) for path in sorted(paths[session])]
+        minute_parts: list[dict[str, Any]] = []
+        for session in wanted:
+            copies = by_session[session]
+            if len(copies) > 1:
+                shas = {copy["sha256"] for copy in copies}
+                if len(shas) == 1 and None not in shas:
+                    self._issue(symbol, "1m", session, "DUPLICATE_IDENTICAL", "INFO", copies[1]["file"],
+                                {"kept": copies[0]["file"], "copies": [copy["file"] for copy in copies]})
+                else:
+                    self._issue(symbol, "1m", session, "CONFLICTING_DUPLICATE", "WARN", copies[0]["file"],
+                                {"copies": [copy["file"] for copy in copies],
+                                 "sha256": sorted(str(value) for value in shas)})
+                    continue
+            minute_parts.append(copies[0])
+        fingerprint = sha({"v": INGEST_VERSION, "mode": "recent-minute", "sessions": keep,
+                           "minute": [[Path(part["file"]).name, part["sha256"], part["decision"]]
+                                      for part in minute_parts],
+                           "closing_phase_start": self.closing_phase_start})
+        data = self._compose(symbol, [], minute_parts, fingerprint)
+        data.changed_files = sum(part["changed"] for values in by_session.values() for part in values)
+        data.summary["bounded_recent_sessions"] = keep
+        return apply(data)
+
     def _ingest_raw(self, symbol: str, *, use_minute: bool = True) -> SymbolData:
         symbol = normalize_symbol(symbol)
         # renamed symbols (data/reference/symbol_aliases.json, new -> old): the old folders hold the earlier history
@@ -280,7 +326,7 @@ class Ingestor:
                             daily_parts.append(self._daily_partition(p, symbol))
         minute_by_session: dict[str, list[dict[str, Any]]] = {}
         if use_minute:
-            for root, mdir in ((r, r / n) for r in self.s.minute_roots for n in names):
+            for root, mdir in ((r, r / n) for r in self.s.analysis_minute_roots for n in names):
                 if not mdir.is_dir():
                     continue
                 for p in sorted(mdir.iterdir()):

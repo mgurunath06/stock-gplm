@@ -94,6 +94,18 @@ def test_ingest_incremental_and_minute_derived(world: dict, tmp_path: Path) -> N
     assert db.verify_chain()["ok"]
 
 
+def test_recent_minute_ingest_is_bounded_and_keeps_latest_sessions(world: dict, tmp_path: Path) -> None:
+    s = _settings(world, tmp_path / "recent-home")
+    db = AuditDB(s.db_path, s.events_dir)
+    recent = Ingestor(s, db).ingest_recent_minute("AAA", sessions=2)
+    assert recent.summary["bounded_recent_sessions"] == 2
+    assert recent.summary["minute_sessions_used"] == 2
+    assert recent.minute["session"].nunique() == 2
+    available = sorted(path.name[:10] for path in (world["raw"] / "minute" / "NSE" / "AAA-EQ").glob("*.json.gz"))
+    assert sorted(recent.minute["session"].unique()) == available[-2:]
+    assert _tree_hash(world["raw"]) == world["raw_hash"], "bounded ingest must not modify provider files"
+
+
 def _write_minute(dirpath: Path, symbol: str, session: str, reset_at: str | None, negative_at: str | None) -> Path:
     d = datetime.fromisoformat(f"{session}T09:14").replace(tzinfo=IST)
     recs, cum = [], 0

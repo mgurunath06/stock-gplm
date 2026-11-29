@@ -361,6 +361,10 @@ class OwnerStrategy:
         self.times = np.array([self.tv(i) for i in range(n)])
         anchor = int(self.spec["exit"]["long"]["ema_regime"].get("anchor", 200))
         self.a0 = max(int(np.searchsorted(L["ses"], self.du.t["tune_start"])), anchor)  # EMA 200 warm-up
+        if self.a0 >= n:
+            self.log(f"{n:,} candles {self.times[0]} .. {self.times[-1]}; insufficient history for "
+                     f"{anchor}-bar EMA warm-up")
+            return False
         floor = np.asarray(dsl.signal(self.du.floor, ctx), bool)
         self.sig: dict[str, np.ndarray] = {}
         self.kind: dict[str, dict[int, str]] = {}

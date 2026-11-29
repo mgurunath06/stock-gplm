@@ -19,11 +19,13 @@ import itertools
 import os
 import json
 import queue
+import re
 import subprocess
+import sys
 import threading
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, time as dtime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -46,13 +48,134 @@ SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ClearAllF
 REPO = Path(__file__).resolve().parents[3]
 STATIC = Path(__file__).with_name("static") / "live.html"
 INDICES = {"NIFTY", "BANKNIFTY", "INDIAVIX"}  # context only: never evaluated for signals
+INDEX_STORE = {"NIFTY": "IDX_NIFTY_50", "BANKNIFTY": "IDX_NIFTY_BANK", "INDIAVIX": "IDX_INDIA_VIX",
+               **{f"NIFTY {s}": f"IDX_NIFTY_{s}" for s in ("IT", "AUTO", "PHARMA", "METAL", "REALTY", "FMCG", "ENERGY")}}
+PREMARKET_FILE = REPO / "data" / "derived" / "premarket" / "latest.json"
 BANKS = {"HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK"}  # compared with BANK NIFTY
-TFS = {"5m": 5, "15m": 15, "30m": 30, "60m": 60}  # 1d/1w only after the close (end-of-day job)
+TFS = {"5m": 5, "15m": 15, "30m": 30, "60m": 60}
+SIGNAL_TFS = {*TFS, "1d", "1w", "1mo"}
 CONTRACT = "stock-gplm.live-lab.v1"
+WATCHLISTS_FILE = REPO / "var" / "live-lab" / "watchlists.json"
+
+
+def load_watchlists(default_symbols: list[str]) -> dict[str, list[str]]:
+    try:
+        raw = json.loads(WATCHLISTS_FILE.read_text(encoding="utf-8"))
+        lists = raw.get("watchlists") or {}
+        clean = {str(name).strip(): sorted({str(s).upper().removesuffix("-EQ") for s in syms})
+                 for name, syms in lists.items() if str(name).strip() and isinstance(syms, list)}
+        if clean:
+            return clean
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"Default": sorted({s.upper().removesuffix("-EQ") for s in default_symbols if s not in INDICES})}
+
+
+def save_watchlists(watchlists: dict[str, list[str]]) -> None:
+    WATCHLISTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = WATCHLISTS_FILE.with_name(f".{WATCHLISTS_FILE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"contract": "stock-gplm.watchlists.v1", "watchlists": watchlists}, indent=2) + "\n",
+                   encoding="utf-8")
+    os.replace(tmp, WATCHLISTS_FILE)
 
 
 def now_ist() -> datetime:
     return datetime.now(IST)
+
+
+def premarket_outlook(payload: dict[str, Any] | None, clock: datetime, nifty_close: float | None) -> dict[str, Any]:
+    """Turn a bounded provider snapshot into an explicitly qualified opening-gap outlook."""
+    active = clock.weekday() < 5 and dtime(6, 0) <= clock.time() < dtime(9, 15)
+    base: dict[str, Any] = {"active": active, "state": "UNAVAILABLE", "direction": "UNKNOWN",
+                            "label": "Pre-market outlook unavailable", "confidence": "NONE"}
+    if not active:
+        return base
+    if not isinstance(payload, dict) or payload.get("contract") != "stock-gplm.premarket.v1":
+        return base | {"reason": "Connect an official or licensed GIFT Nifty feed"}
+    source, source_kind, asof = payload.get("source"), payload.get("source_kind"), payload.get("asof")
+    if (not isinstance(source, str) or not source.strip() or len(source) > 80 or
+            source_kind not in {"OFFICIAL_EXCHANGE", "LICENSED_VENDOR"} or not isinstance(asof, str)):
+        return base | {"reason": "Pre-market source metadata is invalid"}
+    try:
+        stamp = datetime.fromisoformat(asof)
+        if stamp.tzinfo is None:
+            raise ValueError("timezone missing")
+        age_s = (clock - stamp.astimezone(IST)).total_seconds()
+    except (TypeError, ValueError):
+        return base | {"reason": "Pre-market timestamp is invalid"}
+    common = {"source": source.strip(), "source_kind": source_kind,
+              "asof": stamp.astimezone(IST).isoformat(timespec="seconds"),
+              "age_s": max(0, round(age_s))}
+    if age_s < -300 or stamp.astimezone(IST).date() != clock.date() or age_s > 3600:
+        return base | common | {"state": "STALE", "reason": "Pre-market snapshot is not fresh"}
+
+    def finite(value: Any) -> float | None:
+        try:
+            number = float(value)
+            return number if np.isfinite(number) else None
+        except (TypeError, ValueError):
+            return None
+
+    reference, move, basis = finite(nifty_close), None, None
+    indicative = finite(payload.get("nifty_indicative_open"))
+    if clock.time() >= dtime(9, 0) and indicative is not None and reference and reference > 0:
+        move, basis = (indicative / reference - 1) * 100, "NSE indicative open"
+    else:
+        gift = payload.get("gift_nifty")
+        if isinstance(gift, dict):
+            move = finite(gift.get("change_pct"))
+            if move is None:
+                last, ref = finite(gift.get("last")), finite(gift.get("reference"))
+                move = (last / ref - 1) * 100 if last is not None and ref and ref > 0 else None
+            basis = "GIFT Nifty"
+            common["gift_last"] = finite(gift.get("last"))
+    if move is None or basis is None:
+        return base | common | {"reason": "Snapshot has no usable GIFT or indicative-open value"}
+    if age_s > 900:
+        return base | common | {"state": "STALE", "reason": "Pre-market value is older than 15 minutes",
+                                "move_pct": round(move, 2), "basis": basis}
+    if move >= 0.35:
+        direction, label = "GAP_UP", "Gap-up bias"
+    elif move <= -0.35:
+        direction, label = "GAP_DOWN", "Gap-down bias"
+    elif move >= 0.15:
+        direction, label = "SLIGHT_UP", "Slightly positive open"
+    elif move <= -0.15:
+        direction, label = "SLIGHT_DOWN", "Slightly negative open"
+    else:
+        direction, label = "FLAT", "Near-flat open"
+    confidence = "HIGH" if age_s <= 300 and basis == "NSE indicative open" else "MEDIUM" if age_s <= 600 else "LOW"
+    expected = round(reference * (1 + move / 100), 2) if reference and basis == "GIFT Nifty" else indicative
+    return base | common | {"state": "READY", "direction": direction, "label": label,
+                            "confidence": confidence, "move_pct": round(move, 2), "basis": basis,
+                            "reference_close": reference, "expected_open": expected,
+                            "disclaimer": "Directional estimate, not a prediction"}
+
+
+def load_premarket(market: dict[str, Any], clock: datetime | None = None) -> dict[str, Any]:
+    """Read only the small derived snapshot; raw provider files remain untouched."""
+    payload = None
+    try:
+        if PREMARKET_FILE.exists() and PREMARKET_FILE.stat().st_size <= 64 * 1024:
+            value = json.loads(PREMARKET_FILE.read_text(encoding="utf-8"))
+            payload = value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        payload = None
+    nifty = (market.get("indices") or {}).get("NIFTY") or {}
+    return premarket_outlook(payload, clock or now_ist(), nifty.get("last"))
+
+
+def display_daily_signals(rows: list[dict[str, Any]], day: str, clock: datetime) -> list[dict[str, Any]]:
+    """Expire a pre-open daily candidate at the open without mutating its recorded scan result."""
+    after_open = clock.time() >= dtime(9, 15)
+    out = []
+    for original in rows:
+        row = original
+        if (after_open and original.get("tf") == "1d" and original.get("actionable") and
+                str(original.get("date") or "") < day):
+            row = {**original, "actionable": False, "status": "OPEN_PASSED"}
+        out.append(row)
+    return out
 
 
 def ssh(cmd: str, timeout: int = 40) -> bytes:
@@ -169,22 +292,151 @@ def atr14(h: np.ndarray, lo: np.ndarray, c: np.ndarray) -> float:
 
 
 def load_strats(roots: list[Path], scratch: Path) -> list[dict[str, Any]]:
-    """Enabled long/short library strategies with an intraday timeframe and no benchmark/htf/feature needs."""
+    """Enabled library strategies supported by Live Lab.
+
+    Intraday evaluation remains on completed minute-derived bars. Daily strategies are evaluated separately
+    against the local completed-day store; daily HTF expressions are allowed because Live Lab constructs a
+    causal completed-month context for them.
+    """
     lib = StrategyLibrary(roots, scratch).load(record=False)
     strats = []
     for sid, s in sorted(lib.strategies.items()):
         if not (s.enabled and not s.blocked and s.direction in ("long", "short") and s.entry_node is not None):
             continue
         needs = dsl.requirements(s.entry_node)
-        if needs["benchmark"] or needs["htf"] or needs["features"]:
+        if needs["features"]:
             continue
         node = dsl.substitute(s.entry_node, s.defaults()) if s.defaults() else s.entry_node
         ex = s.doc.get("exit") or {}
-        strats.append({"id": sid, "name": s.doc.get("name") or sid, "tfs": set(s.timeframes) & set(TFS),
+        tags = set(s.doc.get("tags") or [])
+        strats.append({"id": sid, "name": s.doc.get("name") or sid, "tfs": set(s.timeframes) & SIGNAL_TFS,
                        "node": node, "stop_atr": ex.get("stop_atr"), "target_atr": ex.get("target_atr"),
                        "max_hold": int(ex.get("max_hold_bars") or 12), "apply": s.applies,
-                       "dir": s.direction})
+                       "dir": s.direction, "exit": ex, "needs": needs,
+                       "source": "AGENT" if "agent:e6ea14173327" in tags else "ORIGINAL",
+                       "evidence": s.doc.get("evidence") or {},
+                       "reason": s.doc.get("description") or s.doc.get("name") or sid,
+                       "rule": str(s.doc.get("entry") or "")})
     return [s for s in strats if s["tfs"]]
+
+
+def daily_frame(raw: pd.DataFrame) -> pd.DataFrame:
+    """Canonical completed daily frame for causal DSL evaluation."""
+    if raw is None or raw.empty:
+        return pd.DataFrame()
+    f = raw[["date", "open", "high", "low", "close", "volume"]].copy()
+    f["session"] = pd.to_datetime(f["date"]).dt.strftime("%Y-%m-%d")
+    f = f.drop_duplicates("session", keep="last").sort_values("session").reset_index(drop=True)
+    end = pd.to_datetime(f["session"]) + pd.Timedelta(hours=15, minutes=30)
+    f["end_ns"] = end.dt.tz_localize(IST).astype("int64")
+    f["avail_ns"] = f["end_ns"]
+    return f
+
+
+def intraday_frame(raw: pd.DataFrame, minutes: int) -> pd.DataFrame:
+    """Completed local minute candles resampled on the NSE 09:15 session boundary."""
+    if raw is None or raw.empty:
+        return pd.DataFrame()
+    f = raw[["session", "ts", "open", "high", "low", "close", "volume"]].copy()
+    f["session"] = f["session"].astype(str)
+    ts = pd.to_datetime(f["ts"])
+    f["bucket"] = ((ts.dt.hour * 60 + ts.dt.minute) - (9 * 60 + 15)) // minutes
+    f = f[(f["bucket"] >= 0) & (f["bucket"] * minutes < 375)]
+    if f.empty:
+        return pd.DataFrame()
+    out = f.groupby(["session", "bucket"], sort=True).agg(
+        open=("open", "first"), high=("high", "max"), low=("low", "min"),
+        close=("close", "last"), volume=("volume", "sum"), count=("close", "size"),
+    ).reset_index()
+    # A partial final bucket is not a completed strategy bar (60m has a valid final 15-minute bucket).
+    expected = np.minimum(minutes, 375 - out["bucket"] * minutes)
+    out = out[out["count"] >= expected].drop(columns="count").reset_index(drop=True)
+    start = pd.to_datetime(out["session"]) + pd.to_timedelta(9 * 60 + 15 + out["bucket"] * minutes, unit="m")
+    end = start + pd.to_timedelta(np.minimum(minutes, 375 - out["bucket"] * minutes), unit="m")
+    out["end_ns"] = end.dt.tz_localize(IST).astype("int64")
+    out["avail_ns"] = out["end_ns"]
+    out["label"] = start.dt.strftime("%Y-%m-%d %H:%M")
+    return out
+
+
+def completed_month_frame(daily: pd.DataFrame) -> pd.DataFrame:
+    """Monthly bars available only after their final stored month has completed.
+
+    The last calendar month is always excluded. This is deliberately conservative and prevents a partial
+    current month from leaking into daily ``htf(..., \"1mo\")`` expressions.
+    """
+    if daily.empty:
+        return pd.DataFrame()
+    f = daily.copy()
+    f["month"] = pd.to_datetime(f["session"]).dt.to_period("M")
+    latest = f["month"].max()
+    f = f[f["month"] < latest]
+    if f.empty:
+        return pd.DataFrame()
+    out = f.groupby("month", sort=True).agg(session=("session", "last"), open=("open", "first"),
+                                              high=("high", "max"), low=("low", "min"),
+                                              close=("close", "last"), volume=("volume", "sum")).reset_index(drop=True)
+    end = pd.to_datetime(out["session"]) + pd.Timedelta(hours=15, minutes=30)
+    out["end_ns"] = end.dt.tz_localize(IST).astype("int64")
+    out["avail_ns"] = out["end_ns"]
+    return out
+
+
+def completed_week_frame(daily: pd.DataFrame) -> pd.DataFrame:
+    """Weekly bars available after the week has completed; exclude the current partial week."""
+    if daily.empty:
+        return pd.DataFrame()
+    f = daily.copy()
+    f["week"] = pd.to_datetime(f["session"]).dt.to_period("W-FRI")
+    latest = f["week"].max()
+    f = f[f["week"] < latest]
+    if f.empty:
+        return pd.DataFrame()
+    out = f.groupby("week", sort=True).agg(session=("session", "last"), open=("open", "first"),
+                                             high=("high", "max"), low=("low", "min"),
+                                             close=("close", "last"), volume=("volume", "sum")).reset_index(drop=True)
+    end = pd.to_datetime(out["session"]) + pd.Timedelta(hours=15, minutes=30)
+    out["end_ns"] = end.dt.tz_localize(IST).astype("int64")
+    out["avail_ns"] = out["end_ns"]
+    return out
+
+
+def signal_levels(s: dict[str, Any], f: pd.DataFrame, i: int, entry: float) -> tuple[float | None, float | None]:
+    """Reference stop/target from the strategy's frozen exit, using only bars known at signal ``i``."""
+    from .strategy_engine import swing_level, swing_level_k
+    ex = s.get("exit") or {}
+    short = s["dir"] == "short"
+    sign = -1.0 if short else 1.0
+    stop = target = None
+    h, lo, c = (f[k].to_numpy(float) for k in ("high", "low", "close"))
+    if ex.get("stop_atr") or ex.get("target_atr"):
+        pc = np.concatenate([[c[0]], c[:-1]])
+        tr = np.maximum(h - lo, np.maximum(abs(h - pc), abs(lo - pc)))
+        atr = pd.Series(tr).ewm(alpha=1 / 14, adjust=False).mean().to_numpy()[i]
+        if np.isfinite(atr):
+            if ex.get("stop_atr"):
+                stop = entry - sign * float(ex["stop_atr"]) * atr
+            if ex.get("target_atr"):
+                target = entry + sign * float(ex["target_atr"]) * atr
+    sw = ex.get("swing_stop")
+    if sw:
+        strength, lookback = int(sw.get("strength", 2)), int(sw.get("lookback", 20))
+        level = (swing_level(lo, h, i, entry, short, lookback) if strength == 2 else
+                 swing_level_k(lo, h, i, entry, short, lookback, strength))
+        max_risk = sw.get("max_swing_pct")
+        if level is not None and max_risk is not None and abs(entry - level) / entry > float(max_risk):
+            candle_level = float(h[i] if short else lo[i])
+            level = candle_level if (candle_level > entry if short else candle_level < entry) else None
+        if level is not None:
+            buffer, rr = float(sw.get("buffer", 0.002)), float(sw.get("rr", 2.0))
+            stop = level * (1 + buffer) if short else level * (1 - buffer)
+            target = entry - rr * (stop - entry) if short else entry + rr * (entry - stop)
+    if ex.get("stop_pct"):
+        stop = entry * (1 + float(ex["stop_pct"])) if short else entry * (1 - float(ex["stop_pct"]))
+    if ex.get("target_pct"):
+        target = entry * (1 - float(ex["target_pct"])) if short else entry * (1 + float(ex["target_pct"]))
+    return (round(float(stop), 2) if stop is not None and np.isfinite(stop) else None,
+            round(float(target), 2) if target is not None and np.isfinite(target) else None)
 
 
 def build_frame(bars: list[dict[str, Any]], k: int, day: str) -> pd.DataFrame:
@@ -253,7 +505,8 @@ def group_rows(alerts: list[dict[str, Any]], setups: dict[str, dict[str, Any]],
 
 
 class Lab:
-    def __init__(self, day: str, out: Path, stale_after: int, roots: list[Path]):
+    def __init__(self, day: str, out: Path, stale_after: int, roots: list[Path],
+                 signal_symbols: list[str] | None = None):
         self.day, self.out, self.stale_after = day, out, stale_after
         self.remote = f"~/gplm-live/data/{day}"
         self.lock = threading.RLock()
@@ -270,6 +523,7 @@ class Lab:
         self.subs: list[queue.Queue] = []
         self.oracle: dict[str, Any] = {}
         self.history_loaded = False
+        self.state_loaded = False
         self.behaviour: dict[str, Any] = {}
         self.inbox: queue.Queue = queue.Queue()
         self.notes: list[dict[str, Any]] = []        # decision-oriented notifications (notify.py)
@@ -278,6 +532,30 @@ class Lab:
         self.intraday_events: list[dict[str, Any]] = []
         self.intraday_mkt30: float | None = None
         self.explained: dict[str, str] = {}  # setup key -> local-LLM explanation (cached)
+        self.watchlists = load_watchlists(signal_symbols or [])
+        self.signal_symbols = sorted({s for symbols in self.watchlists.values() for s in symbols})
+        self.strategy_history: dict[str, Any] = {
+            "state": "WAITING", "required_sessions": 20, "ready": 0,
+            "total": len(self.signal_symbols), "minimum_sessions": 0,
+            "source": "PC_STORED_MINUTE+LIVE_ORACLE", "updated": None,
+        }
+        self.watchlist_live_pending = False
+        self.screen_cancels: dict[str, threading.Event] = {}
+        self.ingest_lock = threading.Lock()
+        self.screen_local: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+        self.live_archive = None
+        self.live_archive_error: str | None = None
+        self.daily_signals: list[dict[str, Any]] = []
+        self.daily_computed: str | None = None
+        self.daily_error: str | None = None
+        self.local: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+        self.local_benchmarks: dict[str, pd.DataFrame] = {}
+        self.stored_indices: dict[str, dict[str, Any]] = {}
+        self.data_load: dict[str, Any] = {
+            "state": "WAITING", "phase": "STARTING", "done": 0,
+            "total": len(self.signal_symbols), "available": 0,
+            "current": None, "started": None, "elapsed_s": 0,
+        }
         self.resume_t: dict[str, str] = {}   # warm restart: last bar per symbol already processed
         self.done_t: dict[str, str] = {}
         self._saved = 0.0
@@ -289,9 +567,71 @@ class Lab:
         if self.events_path.exists():  # a restart rebuilds alerts by replay; keep the old log, never append twice
             self.events_path.rename(out / f"events-{now_ist():%H%M%S}.jsonl")
         self.strats = load_strats(roots, out / "_unused-writable")
+        inventory = StrategyLibrary(roots, out / "_unused-writable").load(record=False)
+        self.strategy_deployment: dict[str, Any] = {
+            "defined_expanded": len(inventory.strategies),
+            "deployed": len(self.strats),
+            "blocked_missing_data_or_engine": sum(bool(s.blocked) for s in inventory.strategies.values()),
+            "roots": [str(p) for p in roots],
+        }
+        self.strategy_errors: dict[str, dict[str, Any]] = {}
+        self.algorithm_notified: set[str] = set()
         # bearish (short) strategies are WARNINGS only in PRD v1 (cash equity, long-only): no paper trade
         self.bear: dict[str, dict[str, int]] = defaultdict(dict)          # symbol -> tf -> firing now
         self.bear_events: list[dict[str, Any]] = []                        # rising edges today
+
+    def update_watchlists(self, action: str, name: str, symbol: str = "", new_name: str = "") -> dict[str, Any]:
+        name, new_name = name.strip(), new_name.strip()
+        symbol = symbol.strip().upper().removesuffix("-EQ")
+        if action == "create":
+            if not name or len(name) > 40 or name in self.watchlists:
+                raise ValueError("watchlist name is empty, too long, or already exists")
+            self.watchlists[name] = []
+        elif action == "rename":
+            if name not in self.watchlists or not new_name or len(new_name) > 40 or new_name in self.watchlists:
+                raise ValueError("invalid old or new watchlist name")
+            self.watchlists[new_name] = self.watchlists.pop(name)
+        elif action == "delete":
+            if name not in self.watchlists or len(self.watchlists) <= 1:
+                raise ValueError("cannot delete this watchlist")
+            del self.watchlists[name]
+        elif action in ("add", "remove"):
+            if name not in self.watchlists:
+                raise ValueError("watchlist not found")
+            if not re.fullmatch(r"[A-Z0-9&_.-]{1,40}", symbol):
+                raise ValueError("invalid NSE symbol")
+            if action == "add" and symbol not in self.watchlists[name]:
+                self.watchlists[name].append(symbol)
+                self.watchlists[name].sort()
+            if action == "remove":
+                self.watchlists[name] = [s for s in self.watchlists[name] if s != symbol]
+        else:
+            raise ValueError("unknown watchlist action")
+        save_watchlists(self.watchlists)
+        self.signal_symbols = sorted({s for symbols in self.watchlists.values() for s in symbols})
+        self.watchlist_live_pending = True
+        sync = self.link.get("sync")
+        if sync is not None:
+            sync.symbols = [f"{s}-EQ" for s in self.signal_symbols]
+        self.local_stale = True
+        self.recompute.set()
+        self.publish({"type": "tick"})
+        return {"ok": True, "watchlists": self.watchlists, "signal_symbols": len(self.signal_symbols)}
+
+    def sync_oracle_watchlist(self) -> None:
+        """Publish the named-list union before starting Oracle's collector (fixed path, bounded stdin)."""
+        symbols = [*sorted(INDICES), *self.signal_symbols]
+        lines = ["# Managed by StockGLPM Live Lab; union of all named watchlists."]
+        lines += [" ".join(symbols[i:i + 12]) for i in range(0, len(symbols), 12)]
+        payload = ("\n".join(lines) + "\n").encode()
+        if len(payload) > 64 * 1024:
+            raise RuntimeError("watchlist is too large to publish")
+        command = ("umask 077; cat > ~/gplm-live/watchlist.txt.live-lab.tmp && "
+                   "mv ~/gplm-live/watchlist.txt.live-lab.tmp ~/gplm-live/watchlist.txt")
+        result = subprocess.run(SSH + [command], input=payload, capture_output=True, timeout=30)
+        if result.returncode:
+            raise RuntimeError(result.stderr.decode(errors="replace")[:160] or "Oracle watchlist sync failed")
+        self.watchlist_live_pending = False
 
     # ------------------------------------------------------------------ feed
     def load_history(self) -> None:
@@ -303,6 +643,58 @@ class Lab:
             bars.sort(key=lambda b: b["t"])
             if bars:
                 self.prev_close[s] = bars[-1]["c"]
+
+    def seed_strategy_history(self, symbols: list[str] | None = None, keep_sessions: int = 25) -> None:
+        """Join PC history to today's Oracle stream for rolling intraday rules."""
+        required = int(self.strategy_history["required_sessions"])
+        wanted = symbols or self.signal_symbols
+        seeded: list[str] = []
+        with self.lock:
+            for sym in wanted:
+                pair = self.local.get(sym)
+                if not pair or pair[1] is None or pair[1].empty:
+                    continue
+                existing = self.min1.get(sym, [])
+                prior_sessions = {b["t"][:10] for b in existing if b["t"][:10] < self.day}
+                if len(prior_sessions) >= required:
+                    continue
+                minute = pair[1]
+                hist = minute[minute["session"].astype(str) < self.day].copy()
+                sessions = sorted(hist["session"].astype(str).unique())[-keep_sessions:]
+                if len(sessions) < required:
+                    continue
+                hist = hist[hist["session"].astype(str).isin(sessions)]
+                copied = [{"s": sym, "t": row.ts.strftime("%Y-%m-%dT%H:%M"),
+                           "o": float(row.open), "h": float(row.high), "l": float(row.low),
+                           "c": float(row.close), "v": float(row.volume)}
+                          for row in hist.itertuples(index=False)]
+                live = [b for b in existing if b["t"][:10] >= self.day]
+                merged = {b["t"]: b for b in copied}
+                merged.update({b["t"]: b for b in live})
+                self.min1[sym] = sorted(merged.values(), key=lambda b: b["t"])
+                self.prev_close[sym] = copied[-1]["c"]
+                seeded.append(sym)
+
+            counts = {sym: len({b["t"][:10] for b in self.min1.get(sym, []) if b["t"][:10] < self.day})
+                      for sym in self.signal_symbols}
+            ready = sum(n >= required for n in counts.values())
+            self.strategy_history.update(
+                state="READY" if ready == len(self.signal_symbols) else "LOADING",
+                ready=ready, total=len(self.signal_symbols),
+                minimum_sessions=min(counts.values(), default=0),
+                updated=now_ist().strftime("%H:%M:%S"),
+            )
+            for sym in seeded:
+                for tf, k in TFS.items():
+                    frame = self.frame(sym, k)
+                    complete = frame[frame["complete"]]
+                    if len(complete) >= 2:
+                        self.evaluated_until[(sym, tf)] = complete["label"].iloc[-2]
+                self.evaluate(sym, catch_up=True)
+        if seeded:
+            print(f"strategy baseline: seeded {len(seeded)} symbol(s) from PC history; "
+                  f"{self.strategy_history['ready']}/{self.strategy_history['total']} ready")
+            self.publish({"type": "tick"})
 
     def pull(self) -> list[dict[str, Any]]:
         cmd = (f"cat {self.remote}/heartbeat.json 2>/dev/null; echo; echo '@@BARS@@'; "
@@ -333,6 +725,55 @@ class Lab:
     def frame(self, sym: str, k: int) -> pd.DataFrame:
         return build_frame(self.min1[sym], k, self.day)
 
+    @staticmethod
+    def _local_symbol(symbol: str) -> str:
+        canonical = symbol.upper().removesuffix("-EQ")
+        reverse = {store: name for name, store in INDEX_STORE.items()}
+        return reverse.get(canonical, canonical)
+
+    def _stored_frame(self, symbol: str, tf: str, live: bool = False) -> pd.DataFrame:
+        local_symbol = self._local_symbol(symbol)
+        if live and tf in TFS and local_symbol in self.min1:
+            frame = self.frame(local_symbol, TFS[tf])
+            return frame[frame["complete"]].reset_index(drop=True) if not frame.empty else frame
+        canonical = symbol.upper()
+        if canonical.startswith("IDX_"):
+            canonical = canonical.removesuffix("-EQ")
+            daily = self.local_benchmarks.get(canonical)
+            pair = (daily, pd.DataFrame()) if daily is not None else None
+        else:
+            key = local_symbol.removesuffix("-EQ")
+            pair = self.local.get(key) or self.screen_local.get(key)
+        if not pair:
+            return pd.DataFrame()
+        daily, minute = pair
+        base = daily_frame(daily)
+        if tf == "1d":
+            return base
+        if tf == "1w":
+            return completed_week_frame(base)
+        if tf == "1mo":
+            return completed_month_frame(base)
+        return intraday_frame(minute, TFS[tf]) if tf in TFS else pd.DataFrame()
+
+    def strategy_context(self, symbol: str, tf: str, frame: pd.DataFrame, live: bool = False) -> dsl.Context:
+        def context_for(other: str, wanted: str, use_live: bool) -> dsl.Context | None:
+            other_frame = self._stored_frame(other, wanted, use_live)
+            if other_frame.empty:
+                return None
+            return self.strategy_context(other, wanted, other_frame, use_live)
+
+        return dsl.Context.from_frame(
+            frame, tf, tf in TFS,
+            benchmark_loader=lambda benchmark, wanted: context_for(benchmark, wanted, live),
+            htf_loader=lambda wanted: context_for(symbol, wanted, live),
+        )
+
+    def record_strategy_error(self, strategy: dict[str, Any], sym: str, tf: str, exc: Exception) -> None:
+        key = f"{strategy['id']}|{tf}"
+        row = self.strategy_errors.setdefault(key, {"strategy": strategy["id"], "tf": tf, "count": 0})
+        row.update(count=row["count"] + 1, symbol=sym, error=str(exc)[:180], at=now_ist().strftime("%H:%M:%S"))
+
     def evaluate(self, sym: str, catch_up: bool, t: str | None = None) -> None:
         if sym in INDICES:
             return
@@ -354,7 +795,7 @@ class Lab:
                 continue
             first_time = (sym, tf) not in self.evaluated_until
             self.evaluated_until[(sym, tf)] = last
-            ctx = dsl.Context.from_frame(f, tf, True)
+            ctx = self.strategy_context(sym, tf, f, live=True)
             a = atr14(f["high"].to_numpy(float), f["low"].to_numpy(float), f["close"].to_numpy(float))
             close = float(f["close"].iloc[-1])
             firing = bearish = applicable = 0
@@ -368,7 +809,8 @@ class Lab:
                 try:
                     m = dsl.evaluate(s["node"], ctx)
                     m = dsl._bool(ctx, m)
-                except Exception:
+                except Exception as exc:
+                    self.record_strategy_error(s, sym, tf, exc)
                     continue
                 if not (len(m) >= 2 and m[-1]):
                     continue
@@ -432,6 +874,8 @@ class Lab:
                 st, n = NT.setup(sym, tf, k, last, added, applicable, close, ctx, catch_up, ts)
                 self.setups[st["key"]] = st
                 self.add_note(n)
+            if bear_rising:
+                self.add_note(NT.bearish(sym, tf, last, bear_rising, bearish, close, catch_up, ts))
             if bear_rising:
                 for st in self.setups.values():
                     if st["symbol"] == sym and st["tf"] == tf and st["state"] == "OPEN" and not st["conflict_noted"]:
@@ -513,33 +957,91 @@ class Lab:
             self.publish({"type": kind, "alert": a})
 
     # ------------------------------------------------------------------ state + push
+    def _busy_snapshot(self) -> dict[str, Any]:
+        """Small non-blocking state while a long baseline calculation owns the main lock."""
+        return {
+            "contract": CONTRACT, "day": self.day, "now": now_ist().strftime("%H:%M:%S"),
+            "feed": dict(self.feed), "oracle": dict(self.oracle), "login_url": LOGIN_URL,
+            "link": {k: getattr(v, "state", v) for k, v in self.link.items()}, "learning": {},
+            "heartbeat": dict(self.heartbeat), "strategies": len(self.strats),
+            "strategy_deployment": dict(self.strategy_deployment), "shown_session": None,
+            "symbols": [], "groups": [], "daily_signals": list(self.daily_signals),
+            "daily_computed": self.daily_computed, "daily_error": self.daily_error,
+            "watchlists": dict(self.watchlists), "data_load": dict(self.data_load),
+            "strategy_history": dict(self.strategy_history),
+            "live_archive": {"enabled": self.live_archive is not None, "error": self.live_archive_error},
+            "watchlist_live_pending": self.watchlist_live_pending,
+            "signal_symbols": len(self.signal_symbols), "bear_events": [],
+            "timeframes": list(TFS), "counts": {}, "notes": self.notes[-20:],
+            "intraday": {}, "intraday_events": [], "intraday_mkt30": self.intraday_mkt30,
+            "market": {"indices": {}, "breadth": {}},
+            "premarket": {"active": False, "state": "UNAVAILABLE"},
+            "busy": True,
+        }
+
     def snapshot(self) -> dict[str, Any]:
-        with self.lock:
+        if not self.lock.acquire(timeout=0.25):
+            return self._busy_snapshot()
+        try:
+            clock = now_ist()
             mk = self.market()
+            premarket = load_premarket(mk, clock)
+            # The algorithm worker retains its complete evidence set, but the page renders at most 300 rows.
+            # Bounding the wire payload prevents startup from growing to tens of MB as each stock completes.
+            daily_rows_all = display_daily_signals(self.daily_signals, self.day, clock)
+            daily_rows = daily_rows_all[:300]
             syms, shown = [], None
-            for s, bars in sorted(self.min1.items()):
+            universe = set(self.min1) | set(getattr(self, "local", {}))
+            current_daily = defaultdict(int)
+            for row in daily_rows:
+                if row.get("actionable") and row["side"] == "BUY":
+                    current_daily[row["symbol"]] += 1
+            for s in sorted(universe):
                 today, pc, sess = self._shown(s)  # before the open: the last session's bars
                 shown = shown or sess
                 last = today[-1] if today else None
-                syms.append({"symbol": s, "last": last["c"] if last else None, "t": last["t"][11:16] if last else None,
-                             "chg_pct": round((last["c"] / pc - 1) * 100, 2) if last and pc else None,
-                             "bars_today": len(today), "sig": dict(self.signals[s]), "bear": dict(self.bear[s]),
+                last_px, last_t = (last["c"], last["t"][11:16]) if last else (None, None)
+                if last is None and s in getattr(self, "local", {}):
+                    daily = self.local[s][0]
+                    if daily is not None and len(daily):
+                        last_px, last_t = float(daily["close"].iloc[-1]), "EOD"
+                        pc = float(daily["close"].iloc[-2]) if len(daily) > 1 else None
+                chg = round((last_px / pc - 1) * 100, 2) if last_px is not None and pc else None
+                sig = dict(self.signals[s])
+                if current_daily[s]:
+                    sig["1d"] = current_daily[s]
+                syms.append({"symbol": s, "last": last_px, "t": last_t,
+                             "chg_pct": chg,
+                             "bars_today": len(today), "sig": sig, "bear": dict(self.bear[s]),
                              "sig5": self.signals[s].get("5m", 0), "sig15": self.signals[s].get("15m", 0), "index": s in INDICES,
-                             **self.rs(s, round((last["c"] / pc - 1) * 100, 2) if last and pc else None, mk)})
-            return {"contract": CONTRACT, "day": self.day, "now": now_ist().strftime("%H:%M:%S"),
+                             **self.rs(s, chg, mk)})
+            return {"contract": CONTRACT, "day": self.day, "now": clock.strftime("%H:%M:%S"),
                     "feed": self.feed, "oracle": self.oracle, "login_url": LOGIN_URL,
                     "link": {k: getattr(v, "state", v) for k, v in self.link.items()}, "learning": self.learning(), "heartbeat": self.heartbeat, "strategies": len(self.strats),
-                    "shown_session": shown, "symbols": syms, "groups": self.groups() + self.past_groups, "bear_events": self.bear_events[-300:][::-1],
+                    "strategy_deployment": {**self.strategy_deployment,
+                        "evaluation_errors": len(self.strategy_errors),
+                        "recent_errors": list(self.strategy_errors.values())[-20:]},
+                    "shown_session": shown, "symbols": syms, "groups": self.groups() + self.past_groups,
+                    "daily_signals": daily_rows, "daily_computed": self.daily_computed,
+                    "daily_error": self.daily_error, "watchlists": self.watchlists,
+                    "data_load": dict(self.data_load),
+                    "strategy_history": dict(self.strategy_history),
+                    "live_archive": {"enabled": self.live_archive is not None, "error": self.live_archive_error,
+                                     "root": str(self.live_archive.root) if self.live_archive else None},
+                    "watchlist_live_pending": self.watchlist_live_pending,
+                    "signal_symbols": len(self.signal_symbols), "bear_events": self.bear_events[-300:][::-1],
                     "timeframes": list(TFS), "counts": self.counts(), "notes": self.notes[-150:],
                     "intraday": self.intraday, "intraday_events": self.intraday_events[-150:][::-1],
-                    "intraday_mkt30": self.intraday_mkt30, "market": mk}
+                    "intraday_mkt30": self.intraday_mkt30, "market": mk, "premarket": premarket}
+        finally:
+            self.lock.release()
 
     # ------------------------------------------------------------------ market context (header) + charts
     def _today(self, sym: str) -> list[dict[str, Any]]:
         return [b for b in self.min1.get(sym, []) if b["t"].startswith(self.day)]
 
     def market(self) -> dict[str, Any]:
-        idx = {}
+        idx = dict(getattr(self, "stored_indices", {}))
         for s in ("NIFTY", "BANKNIFTY", "INDIAVIX"):
             tb, pc, _ = self._shown(s)
             if not tb:
@@ -562,13 +1064,14 @@ class Lab:
             if st:
                 n_vw += 1
                 above += bool(st.get("above_vwap"))
-        regime, why = "RANGE", []
+        regime, why = "UNAVAILABLE", []
         nf = idx.get("NIFTY")
         if nf and nf.get("chg_pct") is not None:
             tb = self._shown("NIFTY")[0]
             c5 = [b["c"] for b in tb][4::5]
-            o = tb[0]["o"]
+            o = tb[0]["o"] if tb else nf["last"]
             share_up = sum(c > o for c in c5) / len(c5) if c5 else 0.5
+            regime = "RANGE"
             if nf["chg_pct"] >= 0.5 and share_up >= 0.7:
                 regime = "TREND UP"
             elif nf["chg_pct"] <= -0.5 and share_up <= 0.3:
@@ -609,7 +1112,17 @@ class Lab:
             sessions = sorted({b["t"][:10] for b in self.min1.get(sym, [])})[-3:]
             src = [b for b in self.min1.get(sym, []) if b["t"][:10] in sessions]
         if not src:
-            return {"symbol": sym, "tf": tf, "candles": []}
+            local_minute = getattr(self, "local", {}).get(sym, (None, pd.DataFrame()))[1]
+            lf = intraday_frame(local_minute, k)
+            if lf.empty:
+                return {"symbol": sym, "tf": tf, "candles": []}
+            sessions = sorted(lf["session"].unique())[-3:]
+            lf = lf[lf["session"].isin(sessions)]
+            candles = [{"time": int(pd.Timestamp(r.end_ns).value // 10**9 + 19800 - k * 60),
+                        "open": r.open, "high": r.high, "low": r.low, "close": r.close, "value": r.volume}
+                       for r in lf.itertuples()]
+            return {"symbol": sym, "tf": tf, "candles": candles, "vwap": [],
+                    "prev_close": self.prev_close.get(sym), "setups": [], "bearish": [], "sessions": sessions}
         df = pd.DataFrame(src)
         ts = pd.to_datetime(df["t"])
         df["session"] = df["t"].str[:10]
@@ -674,7 +1187,7 @@ class Lab:
             except Exception:  # noqa: BLE001 - missing / old state: skip that day
                 continue
             for r in group_rows(st.get("alerts") or [], st.get("setups") or {}, None):
-                rows.append(r | {"past": True, "day": d.name})
+                rows.append(r | {"past": True, "day": d.name, "setup_state": "HISTORICAL"})
         self.past_groups = rows
         print(f"earlier sessions: {len(rows)} signal rows from {len({r['day'] for r in rows})} day(s)")
 
@@ -703,28 +1216,161 @@ class Lab:
         from .ingest import Ingestor
         app = App(REPO / "config" / "app" / "gplm.windows.json", quiet=True)
         ing = Ingestor(app.s, app.db)
-        local: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
-        for s in sorted(self.min1):
-            if s in INDICES:
-                continue
+        started = time.monotonic()
+        self.data_load = {"state": "LOADING", "phase": "INDEX_DATA", "done": 0,
+                          "total": len(self.signal_symbols), "available": len(self.local),
+                          "current": None, "started": now_ist().isoformat(timespec="seconds"), "elapsed_s": 0}
+        self.publish({"type": "tick"})
+        stored_indices = {}
+        local_benchmarks: dict[str, pd.DataFrame] = {}
+        for name, symbol in INDEX_STORE.items():
+            self.data_load.update(current=name, elapsed_s=round(time.monotonic() - started, 1))
             try:
-                d = ing.ingest(s)
+                daily = ing.ingest(symbol).daily.sort_values("date")
+                if len(daily):
+                    local_benchmarks[symbol] = daily[["date", "open", "high", "low", "close", "volume"]].copy()
+                    last = daily.iloc[-1]
+                    pc = float(daily["close"].iloc[-2]) if len(daily) > 1 else None
+                    stored_indices[name] = {"last": float(last["close"]), "prev_close": pc,
+                        "chg_pct": round((float(last["close"]) / pc - 1) * 100, 2) if pc else None,
+                        "high": float(last["high"]), "low": float(last["low"]),
+                        "spark": daily["close"].tail(25).astype(float).tolist(),
+                        "asof": str(last["date"]), "basis": "STORED DAILY"}
+            except Exception:
+                continue
+        with self.lock:
+            self.stored_indices = stored_indices
+            self.local_benchmarks = local_benchmarks
+            previous_local = dict(self.local)
+        local: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+        symbols = [s for s in sorted(set(self.min1) | set(self.signal_symbols)) if s not in INDICES]
+        self.data_load.update(phase="WATCHLIST_DATA", total=len(symbols), done=0, available=0)
+        for position, s in enumerate(symbols, 1):
+            self.data_load.update(current=s, done=position - 1, available=len(local),
+                                  elapsed_s=round(time.monotonic() - started, 1))
+            try:
+                with self.ingest_lock:
+                    d = ing.ingest(s)
             except Exception:  # noqa: BLE001
+                self.data_load["done"] = position
+                self.publish({"type": "tick"})
                 continue
             m = d.minute
             if len(m):
                 m = m.assign(ts=pd.to_datetime(m["start_ns"], utc=True).dt.tz_convert(IST))[
                     ["session", "ts", "open", "high", "low", "close", "volume"]]
             local[s] = (d.daily[["date", "open", "high", "low", "close", "volume"]].copy(), m)
+            # Expose each completed symbol immediately instead of hiding the batch until every stock is read.
+            with self.lock:
+                self.local = previous_local | local
+            if self.history_loaded and self.state_loaded:
+                self.seed_strategy_history([s])
+            self.data_load.update(done=position, available=len(local),
+                                  elapsed_s=round(time.monotonic() - started, 1))
+            self.publish({"type": "tick"})
         app.close()
-        self.local = local  # swap in one step
+        with self.lock:
+            self.local = local
+        self.compute_daily_signals()
+        self.data_load.update(state="LOADING", phase="BEHAVIOUR", done=0, total=1,
+                              available=len(local), current="profiles",
+                              elapsed_s=round(time.monotonic() - started, 1))
+        self.publish({"type": "tick"})
+
+    def compute_daily_signals(self, recent_sessions: int = 20) -> None:
+        """Evaluate original and agent-added algorithms on completed local candles at every supported TF.
+
+        Rows are individual algorithm signals, not a count of independent votes. Agent exit variants were
+        deduplicated in the library, and the displayed evidence is the run-wide historical CONFIRM evidence,
+        never a stock-specific probability.
+        """
+        rows: list[dict[str, Any]] = []
+        items = sorted(getattr(self, "local", {}).items())
+        phase_started = time.monotonic()
+        self.data_load.update(state="LOADING", phase="ALGORITHMS", done=0, total=len(items), current=None)
+        self.publish({"type": "tick"})
+        for position, (sym, pair) in enumerate(items, 1):
+            self.data_load.update(current=sym, done=position - 1)
+            f = daily_frame(pair[0])
+            frames: list[tuple[str, pd.DataFrame, int]] = [("1d", f, recent_sessions)] if len(f) else []
+            if len(f):
+                frames += [("1w", completed_week_frame(f), 12), ("1mo", completed_month_frame(f), 12)]
+            frames += [(tf, intraday_frame(pair[1], mins), 3) for tf, mins in TFS.items()]
+            for tf, frame, keep_sessions in frames:
+                if len(frame) < 30:
+                    continue
+                ctx = self.strategy_context(sym, tf, frame)
+                sessions = sorted(frame["session"].unique())[-keep_sessions:]
+                start = max(1, int(frame.index[frame["session"].isin(sessions)][0]))
+                for s in self.strats:
+                    if tf not in s["tfs"] or not s["apply"](sym, tf):
+                        continue
+                    try:
+                        mask = dsl._bool(ctx, dsl.evaluate(s["node"], ctx))
+                    except Exception as exc:
+                        self.record_strategy_error(s, sym, tf, exc)
+                        continue
+                    for i in range(start, len(frame)):
+                        if not (mask[i] and not mask[i - 1]):
+                            continue
+                        current = i == len(frame) - 1
+                        signal_day = str(frame["session"].iloc[i])
+                        label = signal_day if tf in {"1d", "1w", "1mo"} else str(frame["label"].iloc[i])
+                        clock = now_ist()
+                        before_open = clock.hour * 60 + clock.minute < 9 * 60 + 15
+                        actionable = tf in {"1d", "1w", "1mo"} and current and (
+                            signal_day == self.day or (signal_day < self.day and before_open))
+                        status = ("NEXT_OPEN" if actionable else "LATEST_STORED" if current and tf != "1d"
+                                  else "OPEN_PASSED" if current else "HISTORICAL")
+                        entry = (float(frame["close"].iloc[i]) if current
+                                 else float(frame["open"].iloc[i + 1]))
+                        stop, target = signal_levels(s, frame, i, entry)
+                        rows.append({
+                            "key": f"{sym}|{tf}|{s['id']}|{label}", "symbol": sym, "tf": tf,
+                            "date": signal_day, "bar": label, "strategy": s["id"], "name": s["name"],
+                            "source": s["source"], "side": "BUY" if s["dir"] == "long" else "BEARISH_WARNING",
+                            "signal_close": round(float(frame["close"].iloc[i]), 2), "entry": round(entry, 2),
+                            "entry_basis": "SIGNAL_CLOSE_REFERENCE" if current else "NEXT_BAR_OPEN",
+                            "stop": stop, "target": target, "status": status,
+                            "current": current, "actionable": actionable, "evidence": s.get("evidence") or {},
+                            "reason": s.get("reason", s["name"]), "rule": s.get("rule", ""),
+                        })
+            self.data_load.update(done=position, elapsed_s=round(time.monotonic() - phase_started, 1))
+            # Partial results make the signal table useful while the remainder of the watchlist is evaluated.
+            if position == len(items) or position % 3 == 0:
+                self.daily_signals = sorted(
+                    rows, key=lambda r: (r["current"], r["bar"], r["source"] == "AGENT", r["symbol"], r["name"]),
+                    reverse=True,
+                )
+                self.publish({"type": "tick"})
+        rows.sort(key=lambda r: (r["current"], r["bar"], r["source"] == "AGENT", r["symbol"], r["name"]),
+                  reverse=True)
+        self.daily_signals = rows
+        self.daily_computed = now_ist().strftime("%H:%M:%S")
+        self.daily_error = None
+        if self.state_loaded:
+            self.notify_algorithm_rows(rows)
+
+    def notify_algorithm_rows(self, rows: Sequence[dict[str, Any]]) -> None:
+        """Emit each current higher-timeframe signal once; missed post-open rows remain visible as catch-up."""
+        ts = now_ist().strftime("%H:%M:%S")
+        before_open = now_ist().time() < dtime(9, 15)
+        for row in rows:
+            if row["tf"] not in {"1d", "1w", "1mo"} or not row.get("current"):
+                continue
+            key = row["key"]
+            if key in self.algorithm_notified:
+                continue
+            self.algorithm_notified.add(key)
+            self.add_note(NT.algorithm(row, catch_up=not before_open, ts=ts))
 
     def compute_behaviour(self) -> None:
         from . import behaviour as BH
         if not hasattr(self, "local") or getattr(self, "local_stale", False):
             self.local_stale = False
             self.load_local()
-        data, today_min = {}, {}
+        data = {s: pair for s, pair in self.local.items() if len(pair[0])}
+        today_min = {}
         with self.lock:
             live = {s: pd.DataFrame(b) for s, b in self.min1.items() if s not in INDICES and b}
         for s, lv in live.items():
@@ -748,6 +1394,8 @@ class Lab:
         before = {f"{c['symbol']}|{c['feature']}" for c in (self.behaviour.get("changes") or [])
                   if c.get("status") == "CONFIRMED"} if self.behaviour.get("changes") is not None else None
         self.behaviour = res
+        if self.data_load.get("phase") == "BEHAVIOUR":
+            self.data_load.update(state="READY", phase="READY", done=1, total=1, current=None)
         if before is not None:  # first computation is the baseline; notify only newly confirmed changes
             for c in res["changes"]:
                 if c["status"] == "CONFIRMED" and f"{c['symbol']}|{c['feature']}" not in before:
@@ -756,9 +1404,16 @@ class Lab:
         self.publish({"type": "behaviour"})
 
     def behaviour_loop(self) -> None:
-        while not self.history_loaded:
-            time.sleep(5)
-        time.sleep(30)  # let the first pull bring today's bars in, so "D (today)" is populated
+        # Daily signals use the verified local store and must remain available outside market hours or when the
+        # Shoonya collector is stopped. Intraday behaviour still waits for the remote history replay below.
+        try:
+            self.load_local()
+            self.compute_behaviour()
+        except Exception as exc:  # noqa: BLE001
+            self.daily_error = f"{type(exc).__name__}: {exc}"
+            self.daily_computed = now_ist().strftime("%H:%M:%S")
+            self.data_load.update(state="ERROR", phase="ERROR", current=None, error=self.daily_error)
+            self.publish({"type": "tick"})
         while True:
             try:
                 self.compute_behaviour()
@@ -861,7 +1516,7 @@ class Lab:
 
     # ------------------------------------------------------------------ warm restart (no full-day replay)
     STATE_KEYS = ("alerts", "setups", "notes", "bear_events", "intraday_events", "evaluated_until", "signals", "bear",
-                  "explained", "done_t")
+                  "explained", "done_t", "algorithm_notified")
 
     def save_state(self) -> None:
         import pickle
@@ -894,7 +1549,14 @@ class Lab:
 
     def on_line(self, line: str) -> None:  # called by the push stream thread
         try:
-            self.inbox.put(json.loads(line))
+            bar = json.loads(line)
+            if self.live_archive is not None:
+                try:
+                    self.live_archive.accept(bar)
+                    self.live_archive_error = None
+                except (KeyError, OSError, TypeError, ValueError) as exc:
+                    self.live_archive_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+            self.inbox.put(bar)
         except json.JSONDecodeError:
             pass
 
@@ -927,6 +1589,9 @@ class Lab:
                     self.load_history()
                     self.history_loaded = True
                     self.load_state()
+                    self.state_loaded = True
+                    self.seed_strategy_history()
+                    self.notify_algorithm_rows(self.daily_signals)
                 bars = []
                 while not self.inbox.empty():
                     bars.append(self.inbox.get_nowait())
@@ -1185,11 +1850,43 @@ def handler_for(lab: Lab):
             if self.path == "/api/login":
                 res = ctl("login", stdin=str(body.get("code", "")))
                 if res.get("ok"):
-                    res["collector"] = ctl("start")
+                    try:
+                        lab.sync_oracle_watchlist()
+                        res["collector"] = ctl("start")
+                    except RuntimeError as exc:
+                        res = {"ok": False, "error": str(exc)}
             elif self.path in ("/api/collector/start", "/api/collector/stop"):
-                res = ctl(self.path.rsplit("/", 1)[1])
+                action = self.path.rsplit("/", 1)[1]
+                try:
+                    if action == "start":
+                        lab.sync_oracle_watchlist()
+                    res = ctl(action)
+                except RuntimeError as exc:
+                    res = {"ok": False, "error": str(exc)}
             elif self.path == "/api/explain" and body.get("key"):
                 key = str(body["key"])
+                recorded = next((g for g in lab.groups() + lab.past_groups if g["key"] == key), None)
+                if recorded:
+                    c = recorded.get("confidence") or {}
+                    names = "; ".join(x["name"] for x in recorded.get("items", []))
+                    text = (f"Why it fired: {recorded['symbol']} had {recorded['n']} strategy rules trigger "
+                            f"on the completed {recorded['tf']} bar at {recorded['bar']}. Rules: {names}.\n\n"
+                            f"Recorded levels: entry {recorded['entry']}, stop {recorded['stop']}, "
+                            f"target {recorded['target']}. Status: {recorded['setup_state']}.\n\n")
+                    if c.get("p") is not None:
+                        text += (f"Evidence: {c['p'] * 100:.1f}% historical win rate across {c.get('n', 0)} trades "
+                                 f"({c.get('basis', 'live replay')}). Average net return: {c.get('avg')}% per trade; "
+                                 f"cautious estimate: {c.get('cautious_pct')}%. "
+                                 f"Rating: {c.get('label')}. {c.get('rule', 'Live replay evidence is capped LOW.')}\n\n")
+                    else:
+                        text += "No comparable historical evidence is available.\n\n"
+                    text += "These are recorded trigger rules and outcomes; historical wins do not predict this trade."
+                    data = json.dumps({"ok": True, "text": text, "basis": "RECORDED_EVIDENCE"}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 st = lab.setups.get(key)
                 if not st:
                     res = {"ok": False, "error": "setup not found (it may be from before a restart)"}
@@ -1210,9 +1907,115 @@ def handler_for(lab: Lab):
             elif self.path == "/api/sync/reset" and body.get("symbol"):
                 lab.link["sync"].reset(str(body["symbol"]))
                 res = {"ok": True, "reset": body["symbol"]}
+            elif self.path == "/api/watchlists":
+                try:
+                    res = lab.update_watchlists(str(body.get("action", "")), str(body.get("name", "")),
+                                                str(body.get("symbol", "")), str(body.get("new_name", "")))
+                except ValueError as exc:
+                    res = {"ok": False, "error": str(exc)}
+            elif self.path == "/api/analysis/refresh":
+                lab.local_stale = True
+                lab.recompute.set()
+                res = {"ok": True}
+            elif self.path == "/api/screener/cancel":
+                event = lab.screen_cancels.setdefault(str(body.get("request_id", ""))[:80], threading.Event())
+                event.set()
+                res = {"ok": True}
+            elif self.path == "/api/screener":
+                from .text_screener import convert, decipher, matches
+                try:
+                    request_id = str(body.get("request_id", ""))[:80]
+                    if len(lab.screen_cancels) > 200:
+                        lab.screen_cancels = {k: v for k, v in list(lab.screen_cancels.items())[-100:]}
+                    cancelled = lab.screen_cancels.setdefault(request_id, threading.Event())
+                    def check_cancel():
+                        if cancelled.is_set():
+                            raise ValueError("Search stopped")
+                    check_cancel()
+                    parsed = (decipher(str(body.get("text", "")), EXPLAIN_MODEL) if body.get("preview")
+                              else convert(str(body.get("expression", ""))))
+                    check_cancel()
+                    tf = str(body.get("tf", "1d"))
+                    if tf not in SIGNAL_TFS:
+                        raise ValueError("Unsupported timeframe")
+                    res = {"ok": True, **parsed, "rows": [], "skipped": [], "scanned": 0}
+                    if not body.get("preview"):
+                        periods = [int(p) for p in re.findall(
+                            r"(?:ema|sma|rsi|stdev|highest|lowest)\(\s*(?:close|volume|high|low)\s*,\s*(\d+)",
+                            parsed["expression"])]
+                        required = max([30, *periods])
+                        recent_sessions = min(120, max(2, int(np.ceil(required * TFS.get(tf, 0) / 375)) + 1))
+                        local = dict(getattr(lab, "screen_local", {})) | dict(getattr(lab, "local", {}))
+                        names = set(lab.signal_symbols)
+                        from .context import App
+                        from .ingest import Ingestor, list_symbols
+                        app = App(REPO / "config" / "app" / "gplm.windows.json", quiet=True)
+                        try:
+                            ing = Ingestor(app.s, app.db)
+                            if body.get("scope") == "all":
+                                names = {s.removesuffix("-EQ") for s in list_symbols(app.s)["symbols"]}
+                            ordered = sorted(names)
+                            cursor = max(0, int(body.get("cursor", 0)))
+                            max_batch = 25 if tf in TFS else 10
+                            limit = min(max_batch, max(1, int(body.get("limit", max_batch))))
+                            batch = ordered[cursor:cursor + limit]
+                            for symbol in batch:
+                                check_cancel()
+                                if symbol in local:
+                                    continue
+                                try:
+                                    with lab.ingest_lock:
+                                        pair = lab.local.get(symbol) or lab.screen_local.get(symbol)
+                                        if pair is None:
+                                            data = (ing.ingest_recent_minute(symbol, recent_sessions) if tf in TFS
+                                                    else ing.ingest(symbol, use_minute=False))
+                                            minute = data.minute
+                                            if len(minute):
+                                                minute = minute.assign(
+                                                    ts=pd.to_datetime(minute["start_ns"], utc=True).dt.tz_convert(IST))
+                                            pair = (data.daily, minute)
+                                            lab.screen_local[symbol] = pair
+                                    local[symbol] = pair
+                                except Exception as exc:
+                                    res["skipped"].append({"symbol": symbol, "reason": str(exc)[:100]})
+                        finally:
+                            app.close()
+                        res["total"] = len(ordered)
+                        res["cursor"] = min(cursor + len(batch), len(ordered))
+                        res["done"] = res["cursor"] >= len(ordered)
+                        for symbol in batch:
+                            check_cancel()
+                            if symbol not in local:
+                                if not any(x["symbol"] == symbol for x in res["skipped"]):
+                                    res["skipped"].append({"symbol": symbol, "reason": "Local candles unavailable"})
+                                continue
+                            try:
+                                pair = local[symbol]
+                                if tf == "1d":
+                                    f = daily_frame(pair[0])
+                                elif tf == "1w":
+                                    f = completed_week_frame(daily_frame(pair[0]))
+                                elif tf == "1mo":
+                                    f = completed_month_frame(daily_frame(pair[0]))
+                                else:
+                                    f = intraday_frame(pair[1], TFS[tf])
+                                if len(f) < required:
+                                    raise ValueError(f"Needs {required} completed bars; only {len(f)} available")
+                                res["scanned"] += 1
+                                if matches(f, parsed["expression"], tf):
+                                    lab.local[symbol] = pair
+                                    res["rows"].append({"symbol": symbol, "tf": tf, "close": float(f["close"].iloc[-1]),
+                                        "asof": str(f["label"].iloc[-1]) if tf in TFS else str(f["session"].iloc[-1])})
+                            except Exception as exc:
+                                res["skipped"].append({"symbol": symbol, "reason": str(exc)[:100]})
+                        if res["done"]:
+                            lab.screen_cancels.pop(request_id, None)
+                except Exception as exc:
+                    res = {"ok": False, "error": str(exc)[:300]}
             else:
                 return self.send_error(404)
-            lab.refresh_oracle()
+            if not self.path.startswith("/api/screener"):
+                lab.refresh_oracle()
             lab.publish({"type": "tick"})
             data = json.dumps(res).encode()
             self.send_response(200)
@@ -1224,31 +2027,40 @@ def handler_for(lab: Lab):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--date", default=now_ist().date().isoformat())
+    ap.add_argument("--date", default=None)
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--every", type=float, default=10.0, help="seconds between pulls")
     ap.add_argument("--stale-after", type=int, default=150, help="heartbeat age (s) that marks the feed STALE")
     ap.add_argument("--out", default=str(REPO / "var" / "live-lab"))
-    ap.add_argument("--library", action="append", default=[str(REPO / "config" / "strategies" / "library")])
+    ap.add_argument("--library", action="append", default=[
+        str(REPO / "config" / "strategies" / "library"),
+        str(REPO / "config" / "strategies" / "parked"),
+    ])
     ap.add_argument("--evidence-run", action="append", default=None,
                     help="research-matrix run name(s) used for confidence, first wins per lane "
                          "(default: evidence-intraday, evidence-daily)")
     a = ap.parse_args()
-    lab = Lab(a.date, Path(a.out) / a.date, a.stale_after, [Path(p) for p in a.library])
+    wl = (REPO / "deploy" / "oracle" / "live" / "watchlist.txt").read_text().splitlines()
+    default_syms = [s for ln in wl for s in ln.split("#", 1)[0].split()]
+    day = a.date or now_ist().date().isoformat()
+    lab = Lab(day, Path(a.out) / day, a.stale_after, [Path(p) for p in a.library], default_syms)
+    syms = list(lab.signal_symbols)
     print(f"live lab {a.date}: {len(lab.strats)} strategies ({'/'.join(TFS)}; long = paper alerts, short = bearish warnings)")
     from .cloud_link import CloudSync, Stream
     from .settings import load as load_settings
     st = load_settings(REPO / "config" / "app" / "gplm.windows.json")
+    from .live_stream_archive import LiveStreamArchive
+    if st.minute_derived_roots:
+        lab.live_archive = LiveStreamArchive(st.minute_derived_roots[0],
+                                             REPO / "var" / "runs" / "live-stream-candle-audit.jsonl")
     from .evidence import Evidence
     lab.evidence = Evidence(Path(st.reports_dir) / "research", a.evidence_run or ["evidence-intraday", "evidence-daily"])
     lab.evidence.refresh()
     lab.load_past()
     print(f"evidence: {len(lab.evidence.trades)} validation trades from {sorted(lab.evidence.trades['run'].unique())}")
-    wl = (REPO / "deploy" / "oracle" / "live" / "watchlist.txt").read_text().splitlines()
-    syms = [s for ln in wl for s in ln.split("#", 1)[0].split()]
     stream = Stream(f"{lab.remote}/bars.jsonl", lab.on_line)
     sync = CloudSync(syms, st.daily_root, st.minute_roots, Path(a.out) / "_staging", on_new=lab.on_synced,
-                     index_root=st.index_root)
+                     index_root=st.index_root, minute_coverage_roots=st.minute_derived_roots)
     lab.link = {"stream": stream, "sync": sync}
     threading.Thread(target=stream.run, daemon=True).start()
     threading.Thread(target=sync.loop, args=(30,), daemon=True).start()
@@ -1257,7 +2069,15 @@ def main() -> None:
     threading.Thread(target=lab.intraday_loop, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), handler_for(lab))
     print(f"open http://127.0.0.1:{a.port}  (Ctrl+C to stop)")
-    srv.serve_forever()
+    if a.date is not None:
+        srv.serve_forever()
+        return
+    srv.timeout = 30
+    while now_ist().date().isoformat() == lab.day:
+        srv.handle_request()
+    srv.server_close()
+    print(f"session rollover {lab.day} -> {now_ist().date().isoformat()}; restarting", flush=True)
+    os.execv(sys.executable, [sys.executable, "-m", "stock_gplm.app.live_lab", *sys.argv[1:]])
 
 
 if __name__ == "__main__":

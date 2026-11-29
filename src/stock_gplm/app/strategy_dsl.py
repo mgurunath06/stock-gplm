@@ -459,7 +459,7 @@ def rsi_all(x: np.ndarray, n: int) -> np.ndarray:
     up, dn = np.where(d > 0, d, 0.0), np.where(d < 0, -d, 0.0)
     up[np.isnan(d)], dn[np.isnan(d)] = np.nan, np.nan
     ru, rd = _seeded_all(up, n, 1.0 / n), _seeded_all(dn, n, 1.0 / n)
-    with np.errstate(divide="ignore", invalid="ignore"):
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         out = np.where(rd == 0, np.where(ru == 0, 50.0, 100.0), 100 - 100 / (1 + ru / rd))
     out[np.isnan(ru) | np.isnan(rd)] = np.nan
     return out
@@ -517,8 +517,11 @@ def _rsi_safe(x: np.ndarray, n: int) -> np.ndarray:
     up, dn = np.where(d > 0, d, 0.0), np.where(d < 0, -d, 0.0)
     up[np.isnan(d)], dn[np.isnan(d)] = np.nan, np.nan
     ru, rd = rma(up, n), rma(dn, n)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        out = np.where(rd == 0, np.where(ru == 0, 50.0, 100.0), 100 - 100 / (1 + ru / rd))
+    # Algebraically identical to 100 - 100/(1 + ru/rd), but stable when rd is
+    # positive and extremely close to zero (the ratio form can overflow).
+    total = ru + rd
+    ratio = np.divide(ru, total, out=np.full_like(ru, np.nan), where=total != 0)
+    out = np.where(total == 0, 50.0, 100.0 * ratio)
     out[np.isnan(ru) | np.isnan(rd)] = np.nan
     return out
 
@@ -776,6 +779,30 @@ def _swing_series(ctx: Context, k: int, j: int, high: bool, what: str = "price")
         if len(hist) >= j:
             p_idx, price = hist[-j]
             out[t] = price if what == "price" else float(t - p_idx)
+    return out
+
+
+def _swing_value_series(ctx: Context, x: np.ndarray, k: int, j: int, high: bool) -> np.ndarray:
+    """Value of causal series ``x`` at the j-th latest confirmed price pivot.
+
+    The value is unavailable until the price pivot itself is confirmed.  This lets a
+    strategy compare RSI (or an EMA) at two price lows without matching unrelated RSI
+    pivots or reading a future candle.
+    """
+    key = f"__sw{high}{k}"
+    if key not in ctx.cache:
+        ctx.cache[key] = _swings(ctx.high if high else ctx.low, k, high)
+    piv = ctx.cache[key]
+    out = np.full(ctx.n, np.nan)
+    hist: list[tuple[int, float]] = []
+    pi = 0
+    for t in range(ctx.n):
+        while pi < len(piv) and piv[pi][1] <= t:
+            p_idx = piv[pi][0]
+            hist.append((p_idx, float(x[p_idx])))
+            pi += 1
+        if len(hist) >= j:
+            out[t] = hist[-j][1]
     return out
 
 
@@ -1474,6 +1501,12 @@ fn("swing_high_age", 1, 2, "bars since the j-th most recent confirmed swing high
     lambda c, k, j=1: _swing_series(c, _n(k), _n(j), True, "age"))
 fn("swing_low_age", 1, 2, "bars since the j-th most recent confirmed swing low pivot")(
     lambda c, k, j=1: _swing_series(c, _n(k), _n(j), False, "age"))
+fn("swing_low_value", 2, 3,
+   "series value at the j-th most recent confirmed price swing low swing_low_value(x,k[,j=1])")(
+    lambda c, x, k, j=1: _swing_value_series(c, _arr(c, x), _n(k), _n(j), False))
+fn("swing_high_value", 2, 3,
+   "series value at the j-th most recent confirmed price swing high swing_high_value(x,k[,j=1])")(
+    lambda c, x, k, j=1: _swing_value_series(c, _arr(c, x), _n(k), _n(j), True))
 
 # session / intraday
 fn("prev_day_high", 0, 1, "high of the k-th previous session prev_day_high([k=1])")(

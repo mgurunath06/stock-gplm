@@ -34,6 +34,7 @@ class Settings:
     daily_root: Path
     minute_roots: tuple[Path, ...]
     real_raw_tree: Path
+    minute_derived_roots: tuple[Path, ...] = ()
     daily_extra_roots: tuple[Path, ...] = ()  # e.g. NSE bhavcopy history (bhavcopy_history.py); older dates only
     index_root: Path | None = None  # official NSE index history (IDX_<NAME>-EQ dirs), pulled from the cloud
 
@@ -43,6 +44,10 @@ class Settings:
 
     def section(self, name: str) -> dict[str, Any]:
         return copy.deepcopy(dict(self.raw.get(name, {})))
+
+    @property
+    def analysis_minute_roots(self) -> tuple[Path, ...]:
+        return self.minute_roots + self.minute_derived_roots
 
     # state layout --------------------------------------------------------------------------
     @property
@@ -108,6 +113,7 @@ def load(path: str | Path | None = None, home: str | Path | None = None,
         daily_root=_resolve(base, d["daily_root"]),
         minute_roots=tuple(_resolve(base, r) for r in d["minute_roots"]),
         real_raw_tree=_resolve(base, d["real_raw_tree"]),
+        minute_derived_roots=tuple(_resolve(base, r) for r in d.get("minute_derived_roots", [])),
         daily_extra_roots=tuple(_resolve(base, r) for r in d.get("daily_extra_roots", [])),
         index_root=_resolve(base, d["index_root"]) if d.get("index_root") else None,
     )

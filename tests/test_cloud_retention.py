@@ -108,3 +108,64 @@ def test_pc_conflict_is_not_acknowledged(staged, monkeypatch, tmp_path):
     monkeypatch.setattr(sync, "pull", lambda files: [])
     assert pc.cycle(sync, tmp_path / "audit.jsonl") == 0
     assert "ack" not in calls
+
+
+def test_pc_skips_invalid_queue_item_and_continues(staged, monkeypatch, tmp_path):
+    from stock_gplm.app import cloud_retention as pc
+    from stock_gplm.app.cloud_link import CloudSync
+    _, _ = staged
+    item = ledger.listing()[0]
+    invalid = {"rel": "minute/shoonya/NSE/LEGACY/2026-01-19.json.gz", "manifest": []}
+    calls = []
+
+    def rpc(op, **kw):
+        calls.append((op, kw))
+        return [invalid, item] if op == "list" else [x["rel"] for x in kw["items"]]
+
+    monkeypatch.setattr(pc, "rpc", rpc)
+    sync = CloudSync([], ledger.ROOT / "daily/shoonya/NSE", [ledger.ROOT / "minute/shoonya/NSE"], ledger.ROOT)
+    assert pc.cycle(sync, tmp_path / "audit.jsonl") == 1
+    assert calls[-1][0] == "ack"
+    assert [x["rel"] for x in calls[-1][1]["items"]] == [item["rel"]]
+
+
+def test_latest_session_skips_invalid_publication(monkeypatch):
+    from stock_gplm.app import cloud_retention as pc
+
+    class Result:
+        returncode = 0
+        stderr = b""
+        stdout = (
+            b"minute/shoonya/NSE/TEST-EQ/2026-11-26.json.gz.done\n"
+            b"minute/shoonya/NSE/LEGACY/2026-11-26.json.gz.done\n"
+        )
+
+    monkeypatch.setattr(pc.subprocess, "run", lambda *a, **kw: Result())
+    assert pc.latest_minute_payloads() == [
+        "minute/shoonya/NSE/TEST-EQ/2026-11-26.json.gz"
+    ]
+
+
+def test_complete_derived_coverage_suppresses_separate_pull(staged, monkeypatch, tmp_path):
+    from stock_gplm.app import cloud_retention as pc
+    from stock_gplm.app.cloud_link import CloudSync
+
+    rel, _ = staged
+    item = ledger.listing()[0]
+    derived = tmp_path / "derived"
+    covered = derived / "TEST-EQ/2026-01-19.json.gz"
+    covered.parent.mkdir(parents=True)
+    covered.write_bytes(b"verified derived coverage")
+    calls = []
+
+    def rpc(op, **kw):
+        calls.append(op)
+        return [item] if op == "list" else []
+
+    monkeypatch.setattr(pc, "rpc", rpc)
+    sync = CloudSync([], ledger.ROOT / "daily/shoonya/NSE", [tmp_path / "raw"], tmp_path,
+                     minute_coverage_roots=[derived])
+    monkeypatch.setattr(sync, "pull", lambda _files: pytest.fail("derived-covered session was pulled"))
+    assert sync._derived_have(rel)
+    assert pc.cycle(sync, tmp_path / "audit.jsonl") == 0
+    assert calls == ["list"]

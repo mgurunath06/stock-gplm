@@ -1,0 +1,25 @@
+{
+  "contract": "stock-gplm.strategy-agent.v1",
+  "_doc": "Resumable agent: exact library tuning plus move-first and probe discovery. Local first; cloud only if local produces no accepted development candidate.",
+  "tuning_config": "config/tuning/tuning.json",
+  "timeframes": ["1d", "15m", "60m", "5m"],
+  "tracks": ["tune", "discover_moves", "discover_probe"],
+  "workers": 16,
+  "strategy_limit": null,
+  "stop_after_candidates": 1,
+  "max_cloud_usd": 5.0,
+  "local": {
+    "providers": ["ollama"],
+    "model": "qwen3.6:35b-a3b",
+    "rounds": 4,
+    "ideas": 8,
+    "temperature": 0.65
+  },
+  "cloud": {
+    "providers": ["mwapi", "startupapi"],
+    "model": "claude-sonnet-5-5",
+    "rounds": 2,
+    "ideas": 6,
+    "temperature": 0.45
+  }
+}

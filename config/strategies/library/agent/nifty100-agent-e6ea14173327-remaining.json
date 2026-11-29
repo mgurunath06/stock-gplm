@@ -1,0 +1,42 @@
+{
+  "contract": "stock-gplm.strategy-bundle.v1",
+  "source": "Remaining exit variants from the completed 2026-11-24 agent run e6ea14173327; retained for paper alerts by owner instruction.",
+  "defaults": {
+    "contract": "stock-gplm.strategy-def.v1",
+    "origin": "AI_GENERATED",
+    "direction": "long",
+    "enabled": true,
+    "applicability": {"symbols": "*", "timeframes": ["1d"]},
+    "tags": ["agent:e6ea14173327", "discovered", "execution:cash-long"]
+  },
+  "strategies": [
+    {
+      "id": "DISC-1d-TrendStrengthBreakout-2-X0.5-none",
+      "name": "Trend Strength Breakout - RR 0.5",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and r2(close, 20) > 0.561 and atr(14) / close > 0.0369 and (close - lowest(low, 20)) / (highest(high, 20) - lowest(low, 20)) > 0.847",
+      "exit": {"max_hold_bars": 20, "swing_stop": {"buffer": 0.002, "lookback": 10, "rr": 0.5}},
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "A high win", "trades": 55, "win": 0.7636, "profit_factor": 2.0261}
+    },
+    {
+      "id": "DISC-1d-TrendStrengthBreakout-2-X1-none",
+      "name": "Trend Strength Breakout - RR 1.0",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and r2(close, 20) > 0.561 and atr(14) / close > 0.0369 and (close - lowest(low, 20)) / (highest(high, 20) - lowest(low, 20)) > 0.847",
+      "exit": {"max_hold_bars": 20, "swing_stop": {"buffer": 0.002, "lookback": 10, "rr": 1.0}},
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "A high win", "trades": 38, "win": 0.7368, "profit_factor": 3.9884}
+    },
+    {
+      "id": "DISC-1d-TrendStrengthBreakout-2-X1.5-none",
+      "name": "Trend Strength Breakout - RR 1.5",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and r2(close, 20) > 0.561 and atr(14) / close > 0.0369 and (close - lowest(low, 20)) / (highest(high, 20) - lowest(low, 20)) > 0.847",
+      "exit": {"max_hold_bars": 20, "swing_stop": {"buffer": 0.002, "lookback": 10, "rr": 1.5}},
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "A high win", "trades": 31, "win": 0.7097, "profit_factor": 5.6379}
+    },
+    {
+      "id": "DISC-1d-TrendStrengthBreakout-2-X2-none",
+      "name": "Trend Strength Breakout - RR 2.0",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and r2(close, 20) > 0.561 and atr(14) / close > 0.0369 and (close - lowest(low, 20)) / (highest(high, 20) - lowest(low, 20)) > 0.847",
+      "exit": {"max_hold_bars": 20, "swing_stop": {"buffer": 0.002, "lookback": 10, "rr": 2.0}},
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "B profitable", "trades": 25, "win": 0.68, "profit_factor": 5.8485}
+    }
+  ]
+}

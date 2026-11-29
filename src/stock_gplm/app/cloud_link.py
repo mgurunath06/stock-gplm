@@ -75,9 +75,11 @@ class Stream:
 
 class CloudSync:
     def __init__(self, symbols: Sequence[str], daily_root: Path, minute_roots: Sequence[Path], staging: Path,
-                 on_new: Callable[[list[str]], None] | None = None, index_root: Path | None = None):
+                 on_new: Callable[[list[str]], None] | None = None, index_root: Path | None = None,
+                 minute_coverage_roots: Sequence[Path] = ()):
         self.symbols = [s if s.endswith("-EQ") else f"{s}-EQ" for s in symbols if s.upper() not in ("NIFTY", "BANKNIFTY", "INDIAVIX")]
         self.daily_root, self.minute_roots = Path(daily_root), [Path(p) for p in minute_roots]
+        self.minute_coverage_roots = [Path(p) for p in minute_coverage_roots]
         self.staging = Path(staging)
         # official NSE index history the cloud publishes (deploy/oracle/live/index_history.py), all indices
         self.index_root = Path(index_root) if index_root else None
@@ -97,8 +99,14 @@ class CloudSync:
         if parts[1] == "nse-index":
             return self._dest(rel).exists()
         if parts[0] == "minute":
-            return any((r / parts[3] / parts[4]).exists() for r in self.minute_roots)
+            return any((r / parts[3] / parts[4]).exists()
+                       for r in [*self.minute_roots, *self.minute_coverage_roots])
         return (self.daily_root / parts[3] / parts[4]).exists()
+
+    def _derived_have(self, rel: str) -> bool:
+        parts = rel.split("/")
+        return parts[0] == "minute" and any((r / parts[3] / parts[4]).exists()
+                                             for r in self.minute_coverage_roots)
 
     def discover(self) -> list[str]:
         paths = "\n".join(f"{k}/shoonya/NSE/{s}" for s in self.symbols for k in ("minute", "daily"))

@@ -35,13 +35,15 @@ svg.i{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;vert
 .tools{display:flex;align-items:center;gap:6px;padding:0 10px}
 #q{width:190px}.cnt{display:inline-block;min-width:16px;padding:0 4px;margin-left:4px;border-radius:8px;background:var(--down);color:#fff;font-size:10px;line-height:15px;text-align:center}
 #login{display:none;padding:10px 14px;background:var(--panel2);border-bottom:1px solid var(--warn)}#login.on{display:block}#login ol{margin:4px 0 8px 18px;padding:0}
+.loadbar{display:flex;align-items:center;gap:10px;padding:7px 14px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px}.loadbar.done{display:none}.loadbar b{white-space:nowrap}.loadtrack{height:4px;min-width:100px;max-width:360px;flex:1;background:var(--line2);overflow:hidden;border-radius:4px}.loadfill{display:block;height:100%;width:4%;background:var(--accent);transition:width .25s ease}.loadbar small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prebar{display:none;align-items:center;gap:10px;padding:7px 14px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px}.prebar.on{display:flex}.prebar b{font-size:13px}.prebar small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prebar .note{margin-left:auto;color:var(--mute)}
 /* ---- tabs ---- */
 nav{display:flex;gap:0;padding:0 8px;background:var(--panel);border-bottom:1px solid var(--line);height:34px}
 nav button{border:0;border-bottom:2px solid transparent;border-radius:0;padding:0 14px;color:var(--mute);font-weight:500;letter-spacing:.02em}
 nav button.on{color:var(--strong);border-bottom-color:var(--accent)}nav .cnt{background:var(--warn);color:var(--accent-ink)}
 /* ---- workspace ---- */
 main{flex:1;min-height:0;display:none;padding:6px;gap:6px}main.on{display:grid}
-#tab-ws{grid-template-columns:350px minmax(0,1fr) 390px}
+#tab-ws{grid-template-columns:290px minmax(620px,1fr) 360px}
 .pane{background:var(--panel);border:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0}
 .ph{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-bottom:1px solid var(--line);flex-wrap:nowrap;white-space:nowrap;overflow-x:auto;scrollbar-width:none}
 .ph h2{margin:0;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--strong)}
@@ -72,7 +74,7 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .dh{padding:10px 12px;border-bottom:1px solid var(--line)}.dh .sym{font-size:15px;font-weight:600;color:var(--strong);letter-spacing:.02em}
 .dh .px{font-size:30px;font-weight:600;color:var(--strong);line-height:1.15}.dh .chg{font-size:14px;margin-left:8px}
 .kv{display:flex;gap:16px;flex-wrap:wrap;margin-top:4px;font-size:12px}.kv span{color:var(--mute)}.kv b{font-weight:500}
-#chart{height:300px;border-bottom:1px solid var(--line);position:relative}.cbar{display:flex;gap:6px;align-items:center;padding:5px 10px;border-bottom:1px solid var(--line)}
+#chart{height:240px;border-bottom:1px solid var(--line);position:relative}.cbar{display:flex;gap:6px;align-items:center;padding:5px 10px;border-bottom:1px solid var(--line)}
 .leg{position:absolute;left:8px;top:6px;z-index:3;font-size:11px;color:var(--mute);pointer-events:none}
 .box{margin:8px 10px;padding:8px 10px;border:1px solid var(--line2);border-left:2px solid var(--accent);background:var(--panel2)}
 .box .h{font-size:10.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--strong)}
@@ -94,6 +96,9 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 .pop.on{display:block}.pop .ph{position:sticky;top:0;background:var(--panel);z-index:2}.pop label{display:block;margin:6px 12px}
 .nl li{display:block}.nl .ti{color:var(--strong);font-weight:500}.nl .ac{margin-top:2px}
 #toast{position:fixed;bottom:34px;left:50%;transform:translateX(-50%);background:var(--strong);color:var(--bg);padding:6px 14px;border-radius:3px;display:none;z-index:30;font-size:12px}
+.signals-pane{flex:1.35;min-height:220px}.daily-pane{flex:1;min-height:170px;max-height:310px}.activity-pane{flex:.55;min-height:100px}
+.daily-pane.is-empty,.activity-pane.is-empty{flex:0 0 72px;min-height:72px}.p-wl.is-empty{align-self:start;max-height:130px}
+.empty-state{padding:18px 12px;text-align:center;color:var(--mute);line-height:1.5}.src-agent{color:var(--accent);border-color:var(--accent)}
 @media (max-width:1200px){#tab-ws{grid-template-columns:260px minmax(0,1fr)}#tab-ws>.pane:last-child{grid-column:1/-1}body{overflow:auto}main.on{min-height:900px}}
 @media (max-width:760px){#tab-ws{grid-template-columns:1fr}.mkt .ix svg{display:none}#q{width:120px}}
 /* ---- phone (2026-11-20): one workspace panel at a time, compact tables, touch targets ---- */
@@ -139,6 +144,8 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
   .status{font-size:10.5px;height:26px;padding-bottom:env(safe-area-inset-bottom)}
   #toast{bottom:40px;max-width:calc(100% - 24px)}
 }
+.mkt{overflow-x:auto;min-width:0}.ix{flex-shrink:0}.kpi p{font-size:12px;line-height:1.5;margin:8px 0 0}#behRows p{max-width:330px;font-size:12px;line-height:1.5;color:var(--mute)}
+.screen-results{display:grid;grid-template-columns:minmax(0,1fr) minmax(360px,1fr);gap:8px;min-height:0}.screen-results>.pane{min-width:0}#inlineScreenPane{display:flex;flex-direction:column;min-height:420px}@media(max-width:900px){.screen-results{grid-template-columns:1fr;overflow:auto}.screen-results>.pane{min-height:260px}#tab-screen{overflow:auto}}
 </style>
 </head>
 <body>
@@ -159,6 +166,8 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
   </div>
 </div>
 <div id="cuBar" style="display:none;padding:6px 14px;background:var(--panel2);border-bottom:1px solid var(--warn);color:var(--warn);font-size:12px"></div>
+<div id="loadBar" class="loadbar" role="status" aria-live="polite"><b>Loading dashboard</b><span class="loadtrack"><i id="loadFill" class="loadfill"></i></span><small id="loadText">Connecting to the local data service...</small></div>
+<div id="preBar" class="prebar" role="status"><span class="tag" id="preTag">PRE-MARKET</span><b id="preLabel">Outlook unavailable</b><small id="preDetail"></small><small class="note">Estimate only, not a trading signal</small></div>
 <div id="disc" class="viewer-only">Family view · paper-trading research demo, not investment advice. Prices come from a personal data feed and may be delayed.</div>
 <div id="login"><b>Connect Shoonya</b> <small>once per trading day</small>
   <ol><li><a id="loginLink" target="_blank" rel="noopener" class="acc">Open the Shoonya login</a> and sign in.</li>
@@ -167,27 +176,32 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
   <input id="code" placeholder="Paste the address or the code" style="width:min(480px,100%)" autocomplete="off"> <button class="pri" id="connect">Connect</button> <span id="loginMsg"></span>
 </div>
 <nav>
-  <button data-t="ws" class="on">Workspace</button><button data-t="beh">Behaviour<span class="cnt" id="bBadge" style="display:none"></span></button>
+  <button data-t="ws" class="on">Workspace</button><button data-t="screen">Text screener</button><button data-t="beh">Behaviour<span class="cnt" id="bBadge" style="display:none"></span></button>
   <button data-t="data">Data link<span class="cnt" id="dBadge" style="display:none"></span></button><button data-t="hist">History</button><button data-t="vis" class="owner-only">Visitors</button>
 </nav>
 
 <main id="tab-ws" class="on" data-p="sig">
   <div class="mnav" id="mnav"><button data-p="sig" class="on">Signals</button><button data-p="wl">Watchlist</button><button data-p="chart">Chart</button></div>
   <section class="pane p-wl">
-    <div class="ph"><h2>Watchlist</h2><span class="seg sp"><button id="wlT" class="on">Table</button><button id="wlH">Heatmap</button></span></div>
+    <div class="ph"><h2>Watchlist</h2><select id="wlSelect" title="Every named watchlist is scanned for signals"></select><button id="wlNew">New</button><button id="wlRename">Rename</button><button id="wlDelete">Delete</button><span class="seg sp"><button id="wlT" class="on">Table</button><button id="wlH">Heatmap</button></span></div>
+    <div class="ph"><input id="wlSymbol" placeholder="NSE symbol" style="width:120px;text-transform:uppercase"><button id="wlAdd" class="pri">Add stock</button><button id="wlRemove">Remove selected</button><small class="mute">All lists feed the signal scanner.</small></div>
     <div class="pb" id="wlBody"><table class="wl"><thead><tr><th>Symbol</th><th class="n">LTP</th><th class="n">Chg %</th><th class="n" title="relative strength: stock % minus its index % (banks vs Bank Nifty)">RS</th><th class="n" title="bullish / bearish strategies agreeing now">Sig</th></tr></thead><tbody id="wlRows"></tbody></table></div>
     <div class="pb" id="heatBody" style="display:none"><div class="heat" id="heat"></div></div>
   </section>
   <div class="col p-sig">
-    <section class="pane" style="flex:1.7">
+    <section class="pane signals-pane">
       <div class="ph"><h2>Signals</h2><small id="nowSub"></small>
-        <span class="sp"></span><label class="mute">Agree ≥ <input type="number" id="fMin" min="1" value="10" style="width:52px"></label>
-        <span class="seg" id="tfBox"><button data-tf="5m" class="on">5m</button><button data-tf="15m" class="on">15m</button><button data-tf="30m" class="on">30m</button><button data-tf="60m" class="on">60m</button></span>
-        <select id="fBars"><option value="1">Latest bar</option><option value="3">Last 3 bars</option><option value="12">Last 60 min</option><option value="120">Last 2 hours</option><option value="day">Today</option><option value="week">This week</option><option value="month">This month</option></select>
-        <label class="mute"><input type="checkbox" id="fClosed"> Closed</label></div>
+        <span class="sp"></span><label class="mute">Agree ≥ <input type="number" id="fMin" min="1" value="1" style="width:52px"></label>
+        <span class="seg" id="tfBox"><button data-tf="5m" class="on">5m</button><button data-tf="15m" class="on">15m</button><button data-tf="30m" class="on">30m</button><button data-tf="60m" class="on">60m</button><button data-tf="1d" class="on">1D</button></span>
+        <select id="fBars"><option value="1">Latest bar</option><option value="3">Last 3 bars</option><option value="12">Last 60 min</option><option value="120">Last 2 hours</option><option value="day" selected>Today</option><option value="week">This week</option><option value="month">This month</option></select>
+        <label class="mute"><input type="checkbox" id="fClosed" checked> Closed</label><button id="resetFilters">Show all</button></div>
       <div class="pb"><table class="sigt"><thead><tr><th>Symbol</th><th>TF</th><th>Bar</th><th class="n" title="how many strategies fired together (breadth)">Agree</th><th title="evidence: past win rate of these strategies on this stock and timeframe">Confidence</th><th class="n">Entry</th><th class="n">Stop</th><th class="n">Target</th><th class="n">P&amp;L %</th><th>Status</th><th title="bearish strategies firing now on the same timeframe">Bear</th><th></th></tr></thead><tbody id="nowRows"></tbody></table></div>
     </section>
-    <section class="pane" style="flex:1">
+    <section class="pane daily-pane" id="dailyPane">
+      <div class="ph"><h2>Algorithm signals - all timeframes</h2><small id="dailySub">loading completed candles...</small></div>
+      <div class="pb"><table><thead><tr><th>Bar</th><th>Symbol</th><th>TF</th><th>Source</th><th>Algorithm</th><th>Side</th><th class="n">Entry ref.</th><th class="n">Stop</th><th class="n">Target</th><th>Historical evidence</th><th>Status</th></tr></thead><tbody id="dailyRows"></tbody></table></div>
+    </section>
+    <section class="pane activity-pane" id="activityPane">
       <div class="ph"><h2>Market activity</h2><small id="chgSub"></small></div>
       <div class="pb actg" style="display:grid;grid-template-columns:1fr 1fr;min-height:0">
         <div style="border-right:1px solid var(--line);overflow:auto"><div class="sec">Today, intraday <span id="mkt30"></span></div><ul class="ev" id="intraTop"></ul></div>
@@ -199,11 +213,25 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
     <div class="dh" id="dHead"><span class="mute">Select a symbol</span></div>
     <div class="cbar"><span class="seg" id="ctf"><button data-tf="1m">1m</button><button data-tf="5m" class="on">5m</button><button data-tf="15m">15m</button><button data-tf="60m">60m</button><button data-tf="1D">1D</button></span>
       <span class="sp" style="margin-left:auto"></span><label class="mute" title="overlay the reference index, rebased to % from previous close"><input type="checkbox" id="cmp"> Compare index</label></div>
-    <div id="chart"><div class="leg" id="leg"></div></div>
+    <div id="screenChartRule" style="padding:6px 10px;white-space:normal;color:var(--accent)"></div><div id="chart"><div class="leg" id="leg"></div></div>
     <div class="pb" id="dBody"></div>
   </section>
 </main>
 
+<main id="tab-screen" style="grid-template-rows:auto minmax(0,1fr)">
+<section class="pane"><div class="ph"><h2>Write a stock filter</h2></div><div style="padding:16px;display:grid;gap:12px">
+<textarea id="screenText" rows="3" style="width:100%;box-sizing:border-box" placeholder="stocks having EMA 13 x EMA 20">stocks having EMA 13 x EMA 20</textarea>
+<div><select id="screenTf"><option value="1d">Daily</option><option>5m</option><option>15m</option><option>30m</option><option>60m</option></select>
+<select id="screenScope"><option value="watchlists">All named watchlists</option><option value="all">Entire locally stored cash-equity universe</option></select>
+<button id="screenRun" class="pri">Run</button> <button id="screenStop" disabled>Stop</button></div>
+<div id="screenRule" style="white-space:pre-wrap">Run converts your text and scans automatically. The interpreted rule appears here. EMA13 x EMA20 means crossing above on the latest completed candle. Use “EMA13 above EMA20” to find stocks already above.</div>
+<small>Examples: EMA13 above EMA20 and RSI14 above 50 · price above EMA50 · volume above 1000000. You can also enter a strategy expression such as cross_above(ema(close,13), ema(close,20)). All-universe scans can take several minutes. Dates are shown because local data freshness varies.</small>
+</div></section>
+<div class="screen-results">
+<section class="pane"><div class="ph"><h2>Matching stocks</h2><small id="screenStatus"></small></div><div class="pb"><table><thead><tr><th>Stock</th><th>Timeframe</th><th>Last completed bar</th><th>Close</th><th></th></tr></thead><tbody id="screenRows"></tbody></table><details style="padding:12px"><summary>Unavailable or insufficient data</summary><div id="screenSkipped"></div></details></div></section>
+<section class="pane" id="inlineScreenPane"><div class="ph"><h2 id="inlineScreenTitle">Screener chart</h2><button id="inlineScreenFit">Fit chart</button></div><div id="inlineScreenRule" style="padding:10px;white-space:normal">Click a matching stock to display its chart here.</div><div id="inlineScreenChart" style="height:360px;min-height:260px;position:relative;flex:1"></div><small id="inlineScreenStatus" style="padding:8px 10px"></small></section>
+</div>
+</main>
 <main id="tab-beh">
   <div class="kpis" id="mktK"></div>
   <section class="pane"><div class="ph"><h2>Profiles by time scale</h2><small>D today · W week · M month · Q quarter · Y year</small><span class="sp"></span><label class="mute"><input type="checkbox" id="onlyChg"> Only with changes</label></div>
@@ -211,7 +239,7 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 </main>
 <main id="tab-data">
   <div class="kpis" id="linkK"></div>
-  <section class="pane"><div class="ph"><h2>Per-stock completeness</h2><small id="linkSub"></small><span class="sp"></span><button id="startBtn" class="owner-only">Start collector</button><button id="stopBtn" class="owner-only">Stop collector</button></div>
+  <section class="pane"><div class="ph"><h2>Stocks needing attention</h2><small id="linkSub"></small><span class="sp"></span><button id="startBtn" class="owner-only">Start collector</button><button id="restartBtn" class="owner-only">Restart collector</button><button id="rescanBtn" class="owner-only">Refresh local analysis</button><button id="stopBtn" class="owner-only">Stop collector</button></div>
     <div class="pb"><table><thead><tr><th>Symbol</th><th>Status</th><th class="n">Missing</th><th class="n">Pulling</th><th>Waiting on cloud</th><th>Daily to</th><th>Problem</th><th></th></tr></thead><tbody id="syncRows"></tbody></table></div></section>
 </main>
 <main id="tab-hist">
@@ -237,7 +265,7 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
   <label><input type="radio" name="mode" value="each"> Each setup</label>
   <label><input type="radio" name="mode" value="off"> Off (page only)</label>
   <label>Notify only when at least <input type="number" id="minN" min="1" style="width:56px"> strategies agree</label>
-  <label>Timeframes <input type="checkbox" id="tf5"> 5m <input type="checkbox" id="tf15"> 15m <input type="checkbox" id="tf30"> 30m <input type="checkbox" id="tf60"> 60m</label>
+  <label>Timeframes <input type="checkbox" id="tf5"> 5m <input type="checkbox" id="tf15"> 15m <input type="checkbox" id="tf30"> 30m <input type="checkbox" id="tf60"> 60m <input type="checkbox" id="tf1d"> 1D <input type="checkbox" id="tf1w"> 1W <input type="checkbox" id="tf1mo"> 1M</label>
   <label>Only symbols <input id="onlySyms" placeholder="blank = all" style="width:200px"></label>
   <label><input type="checkbox" id="onTarget"> Outcome of setups I was notified about</label>
   <label><input type="checkbox" id="onConflict"> Bearish signals against my open setups</label>
@@ -250,8 +278,8 @@ tbody tr.new td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
 
 <script>
 const $=id=>document.getElementById(id);
-let S=null,B=null,first=true,lastData=0,SEL=null,CTF='5m',HOLD=0;const seen=new Set();
-try{SEL=localStorage.getItem('gplmSel')||null;CTF=localStorage.getItem('gplmCtf')||'5m'}catch(e){}
+let S=null,B=null,first=true,lastData=0,SEL=null,CTF='5m',WL='Default',HOLD=0;const seen=new Set();
+try{SEL=localStorage.getItem('gplmSel')||null;CTF=localStorage.getItem('gplmCtf')||'5m';WL=localStorage.getItem('gplmWatchlist')||'Default'}catch(e){}
 /* ---------------- formatting ---------------- */
 const MINUS='−';
 function num(v,d=2){if(v==null||v===''||!isFinite(v))return '–';const s=Math.abs(v).toLocaleString('en-IN',{minimumFractionDigits:d,maximumFractionDigits:d});return (v<0?MINUS:'')+s}
@@ -266,8 +294,8 @@ function sigTime(g){const [d,t]=g.bar.split(' ');const [Y,M,D]=d.split('-').map(
 function ago(iso){const s=Math.max(0,(Date.now()-new Date(iso))/1000);return s<90?'now':s<3600?`${Math.round(s/60)}m`:`${Math.floor(s/3600)}h ${Math.round(s%3600/60)}m`}
 function entryCell(g){const x=sigTime(g);return `${px(g.entry)} <small title="signal bar closed ${x.d} ${x.t} IST · ${ago(x.iso)} ago">${x.t}</small>`}
 function confCell(c){if(!c||!c.label)return '<span class=mute>–</span>';if(c.label==='NO_EVIDENCE')return '<span class="tag">NONE</span>';
-  const k={HIGH:'up',MEDIUM:'warn',LOW:'dn'}[c.label];return `<span class="tag ${k}">${c.label}</span> <small title="${c.basis&&c.basis.startsWith('BACKTEST')?`backtest ${c.basis==='BACKTEST_MARKET_WIDE'?'(all stocks pooled; this stock has '+c.own_n+')':'(this stock)'}: won ${Math.round(c.p*100)}% of ${c.n} independent past trades (break-even ${Math.round(c.break_even*100)}%), avg ${c.avg}% net per trade, cautious ${c.cautious_pct}%`:`no backtest yet - live replay only (capped LOW): won ${Math.round(c.p*100)}% of ${c.n}, ${c.sessions} sessions`}${c.conflict?'; downgraded: bearish conflict':''}">${Math.round(c.p*100)}% · ${c.n}${c.basis==='BACKTEST_MARKET_WIDE'?' mw':''}</small>`}
-function statusCell(g){const x=g.setup_exit||{},st=g.states||{},tip=`Individual strategies: ${st.TARGET_HIT||0} target, ${st.STOP_HIT||0} stop, ${st.OPEN||0} open, ${(st.TIME_EXIT||0)+(st.EOD_EXIT||0)} time/EOD`;
+  const k={HIGH:'up',MEDIUM:'warn',LOW:'dn'}[c.label];return `<span class="tag ${k}">${c.label}</span> <small title="${c.basis&&c.basis.startsWith('BACKTEST')?`backtest ${c.basis==='BACKTEST_MARKET_WIDE'?'(all stocks pooled; this stock has '+c.own_n+')':'(this stock)'}: won ${Math.round(c.p*100)}% of ${c.n} independent past trades (break-even ${Math.round(c.break_even*100)}%), avg ${c.avg}% net per trade, cautious ${c.cautious_pct}%`:`no backtest yet - live replay only (capped LOW): won ${Math.round(c.p*100)}% of ${c.n}, ${c.sessions} sessions`}${c.conflict?'; downgraded: bearish conflict':''}">${c.p==null?'Unknown':Math.round(c.p*100)+'% win'} · n=${c.n}${c.basis==='BACKTEST_MARKET_WIDE'?' pooled':''}</small>`}
+function statusCell(g){if(g.past||g.setup_state==='HISTORICAL')return '<span class="tag">PAST</span>';const x=g.setup_exit||{},st=g.states||{},tip=`Individual strategies: ${st.TARGET_HIT||0} target, ${st.STOP_HIT||0} stop, ${st.OPEN||0} open, ${(st.TIME_EXIT||0)+(st.EOD_EXIT||0)} time/EOD`;
   const L={OPEN:`<span class="tag warn">OPEN</span> <small>till ${x.until?x.until.slice(11):'–'}</small>`,TARGET:`<span class="tag up">TARGET</span> <small>${x.exit_at} ${sgn(x.exit_pct)}%</small>`,
     STOP:`<span class="tag dn">STOPPED</span> <small>${x.exit_at} ${sgn(x.exit_pct)}%</small>`,EXPIRED:`<span class="tag">EXPIRED</span> <small>${x.exit_at} ${sgn(x.exit_pct)}%</small>`,EOD:`<span class="tag">EOD</span> <small>${sgn(x.exit_pct)}%</small>`}[g.setup_state]||g.setup_state;
   return `<span title="${tip}">${L}</span>`}
@@ -276,8 +304,8 @@ const chips=l=>`<span class=chips>${(l||'–').split(' · ').map(t=>`<span class
 function spark(vals,w=72,h=22){if(!vals||vals.length<2)return '';const mn=Math.min(...vals),mx=Math.max(...vals),r=mx-mn||1;const pts=vals.map((v,i)=>`${(i/(vals.length-1)*w).toFixed(1)},${(h-2-(v-mn)/r*(h-4)).toFixed(1)}`).join(' ');
   const c=vals[vals.length-1]>=vals[0]?'var(--up)':'var(--down)';return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${c}" stroke-width="1.3"/></svg>`}
 /* ---------------- settings + notifications ---------------- */
-const DEF={mode:'digest',minN:10,tf5:true,tf15:true,tf30:true,tf60:true,onlySyms:'',desk:true,sound:true,onTarget:true,onBehav:true,onConflict:true,intra:'mine'};const TFK=['tf5','tf15','tf30','tf60'];
-let CFG=DEF;try{CFG={...DEF,...JSON.parse(localStorage.getItem('gplmNotify')||'{}')}}catch(e){}
+const DEF={v:2,mode:'digest',minN:1,tf5:true,tf15:true,tf30:true,tf60:true,tf1d:true,tf1w:true,tf1mo:true,onlySyms:'',desk:true,sound:true,onTarget:true,onBehav:true,onConflict:true,intra:'mine'};const TFK=['tf5','tf15','tf30','tf60','tf1d','tf1w','tf1mo'];
+let CFG=DEF;try{const old=JSON.parse(localStorage.getItem('gplmNotify')||'{}');CFG={...DEF,...old};if((old.v||0)<2){CFG.minN=1;CFG.v=2}}catch(e){}
 try{const v=JSON.parse(localStorage.getItem('gplmView')||'{}');if(v.min)$('fMin').value=v.min;if(v.bars)$('fBars').value=v.bars;if(v.theme)document.documentElement.dataset.theme=v.theme}catch(e){}
 function saveView(){try{localStorage.setItem('gplmView',JSON.stringify({min:$('fMin').value,bars:$('fBars').value,theme:document.documentElement.dataset.theme}))}catch(e){}}
 function loadSet(){document.querySelectorAll('input[name=mode]').forEach(r=>r.checked=r.value===CFG.mode);for(const k of ['minN','onlySyms','intra'])$(k).value=CFG[k];for(const k of [...TFK,'desk','sound','onTarget','onBehav','onConflict'])$(k).checked=CFG[k]}
@@ -287,8 +315,9 @@ const DAY=new Date().toISOString().slice(0,10);let FOLLOW=new Set();try{const f=
 function saveFollow(){try{localStorage.setItem('gplmFollow',JSON.stringify({day:DAY,keys:[...FOLLOW].slice(-500)}))}catch(e){}}
 let lastNote=0,unread=0,NOTES=[];
 const myList=()=>CFG.onlySyms.toUpperCase().split(/[\s,]+/).filter(Boolean);
+const tfCfg=tf=>/^\d+m$/.test(tf)?'tf'+parseInt(tf):'tf'+tf;
 function mine(n){const d=n.data||{},L=myList();if(L.length&&n.symbol&&!L.includes(n.symbol))return false;
-  if(n.kind==='SETUP')return d.n>=CFG.minN&&CFG['tf'+parseInt(d.tf)]!==false;if(n.kind==='OUTCOME')return CFG.onTarget&&FOLLOW.has(d.setup);
+  if(['SETUP','BEARISH','ALGORITHM'].includes(n.kind))return d.n>=CFG.minN&&CFG[tfCfg(d.tf)]!==false;if(n.kind==='OUTCOME')return CFG.onTarget&&FOLLOW.has(d.setup);
   if(n.kind==='CONFLICT')return CFG.onConflict&&FOLLOW.has(d.setup);if(n.kind==='BEHAVIOUR')return CFG.onBehav;
   if(n.kind==='INTRADAY'){if(CFG.intra==='off')return false;if(CFG.intra==='all')return true;return L.includes(n.symbol)||(S?.groups||[]).some(g=>g.symbol===n.symbol&&g.setup_state==='OPEN'&&FOLLOW.has(g.key))}return true}
 const plain=t=>(t||'').replace(/[\u{1F300}-\u{1FAFF}☀-➿]️?/gu,'').replace(/[ \t]{2,}/g,' ').trim();
@@ -297,23 +326,25 @@ function handleNotes(list){NOTES=list;const fresh=list.filter(n=>n.id>lastNote);
   unread+=out.length;renderBell();if(!out.length||CFG.mode==='off')return;beep();const se=out.filter(n=>n.kind==='SETUP'),ot=out.filter(n=>n.kind!=='SETUP');
   if(CFG.mode==='digest'&&se.length>1){se.sort((a,b)=>b.data.n-a.data.n);pop(`${se.length} new buy setups (paper)`,se.slice(0,6).map(n=>`${n.symbol} ${n.data.tf} · ${n.data.n} agree · ${n.data.confidence||''} · entry ${px(n.data.entry)} stop ${px(n.data.stop)} tgt ${px(n.data.target)}`).join('\n')+(se.length>6?`\n+${se.length-6} more`:''),se[0].symbol,'digest')}
   else se.forEach(n=>pop(plain(n.title),`${plain(n.body)}\n→ ${plain(n.action)}`,n.symbol,n.key));ot.slice(0,4).forEach(n=>pop(plain(n.title),`${plain(n.body)}\n→ ${plain(n.action)}`,n.symbol,n.key+n.kind))}
-const KTAG={SETUP:['BUY','up'],OUTCOME:['RESULT','acc'],CONFLICT:['CONFLICT','warn'],BEHAVIOUR:['BEHAVIOUR',''],INTRADAY:['INTRADAY',''],SYSTEM:['SYSTEM','dn']};
+const KTAG={SETUP:['BUY','up'],BEARISH:['BEARISH','dn'],ALGORITHM:['ALGO','up'],OUTCOME:['RESULT','acc'],CONFLICT:['CONFLICT','warn'],BEHAVIOUR:['BEHAVIOUR',''],INTRADAY:['INTRADAY',''],SYSTEM:['SYSTEM','dn']};
 function renderBell(){$('bellN').textContent=unread||'';$('bellN').style.display=unread?'':'none';if(!$('bellPop').classList.contains('on'))return;const all=$('bellAll').checked;
   $('bellList').innerHTML=NOTES.filter(n=>all||mine(n)).slice().reverse().slice(0,80).map(n=>{const [t,c]=KTAG[n.kind]||[n.kind,''];return `<li onclick="${n.symbol?`select('${n.symbol}',true)`:''}"><span class=tm>${(n.ts||'').slice(0,5)}</span><div class=tx><span class="tag ${c}">${t}</span> <span class=ti>${plain(n.title)}</span><br><small style="white-space:pre-line">${plain(n.body)}</small><div class=ac>${plain(n.action)}</div>${n.kind==='SETUP'?`<button style="margin-top:4px" onclick="event.stopPropagation();$('bellPop').classList.remove('on');explainSym('${n.symbol}','${n.key}')">Explain</button>`:''}</div></li>`}).join('')||'<li class=mute>No notifications yet.</li>'}
 /* ---------------- top bar + status ---------------- */
 const INAME={NIFTY:'NIFTY 50',BANKNIFTY:'BANK NIFTY',INDIAVIX:'INDIA VIX'};const ISIX=s=>s in INAME;
 function renderTop(){const m=S.market||{},ix=m.indices||{},b=m.breadth||{};
-  const cells=['NIFTY','BANKNIFTY','INDIAVIX'].map(k=>{const v=ix[k];if(!v)return `<div class=ix><div><div class=n>${INAME[k]}</div><span class=mute>–</span></div></div>`;
-    return `<div class=ix onclick="select('${k}',true)" title="${INAME[k]} · high ${px(v.high)} · low ${px(v.low)} · prev close ${px(v.prev_close)}"><div><div class=n>${INAME[k]}</div><span class=p>${px(v.last)}</span> <span class=c>${pct(v.chg_pct)}</span></div>${spark(v.spark)}</div>`}).join('');
+  const cells=['NIFTY','BANKNIFTY','INDIAVIX',...Object.keys(ix).filter(k=>k.startsWith('NIFTY '))].map(k=>{const v=ix[k];if(!v)return `<div class=ix><div><div class=n>${INAME[k]||k}</div><span class=mute>–</span></div></div>`;
+    return `<div class=ix onclick="select('${k}',true)" title="${INAME[k]||k} · ${v.basis||'LIVE'} ${v.asof||''} · high ${px(v.high)} · low ${px(v.low)} · prev close ${px(v.prev_close)}"><div><div class=n>${INAME[k]||k}</div><small>${v.asof||v.t||''}</small><span class=p>${px(v.last)}</span> <span class=c>${pct(v.chg_pct)}</span></div>${spark(v.spark)}</div>`}).join('');
   const rc=m.regime==='TREND UP'?'up':m.regime==='TREND DOWN'?'dn':'';
   $('mkt').innerHTML=cells+`<div class=reg title="${(m.why||[]).join(' · ')}"><span class="t ${rc}">${m.regime||'–'}${m.risk?` · <span class="${m.risk==='RISK-OFF'?'dn':'up'}">${m.risk}</span>`:''}</span><small>Breadth <span class=up>${b.up||0} up</span> · <span class=dn>${b.down||0} down</span>${b.with_vwap?` · ${b.above_vwap}/${b.with_vwap} above VWAP`:''}</small></div>`;
   const f=S.feed||{},hb=S.heartbeat||{},o=S.oracle||{},L=S.link||{},ls=L.stream||{},sy=L.sync||{},ci=sy.cloud_inventory||{},c=S.counts||{};
   const st=f.state||'?',fd=st==='LIVE'?'ok':/STALE|ERROR|FAIL|UNREACH|NO_/.test(st)?'bad':'warn';const lb=ls.state!=='CONNECTED'||/UNREACH/.test(sy.state||'');
+  const sd=S.strategy_deployment||{};
   const cu=f.catching_up;$('cuBar').style.display=cu?'':'none';if(cu){const [a,b]=cu.split('/').map(Number);$('cuBar').innerHTML=`Server restarted — rebuilding today's signals from the feed: ${Math.round(a/b*100)}% (${a.toLocaleString('en-IN')} of ${b.toLocaleString('en-IN')} bars). Signals and intraday events resume automatically when this finishes.`}
   $('status').innerHTML=`${S.shown_session?`<span class=warn>Before the open: prices = last session ${S.shown_session}</span>`:''}${cu?`<span class=warn>Catching up ${cu}</span>`:''}<span><i class="dot ${fd}"></i>Feed ${st==='LIVE'?'live':st.toLowerCase()} · last bar ${hb.last_complete_minute||'–'}${f.lag_s!=null?` · lag ${f.lag_s}s`:''}</span>`+
     `<span><i class="dot ${lb?'bad':ci.missing_total?'warn':'ok'}"></i>Cloud ${ls.state==='CONNECTED'?'stream on':(ls.state||'–').toLowerCase()} · ${ci.missing_total?`filling ${ci.missing_total}`:'in sync'}</span>`+
     `<span><i class="dot ${o.token==='CACHED'?'ok':'bad'}"></i>Token ${o.token==='CACHED'?o.age_hours+' h':(o.token||'?').toLowerCase()}</span>`+
     `<span><i class="dot ${o.collector_pid?'ok':'warn'}"></i>Collector ${o.collector_pid?'running':'stopped'}</span>`+
+    `<span><i class="dot ${sd.evaluation_errors?'warn':'ok'}"></i>Strategies ${sd.deployed??S.strategies}/${sd.defined_expanded??S.strategies} deployed · blocked ${sd.blocked_missing_data_or_engine||0} · errors ${sd.evaluation_errors||0}</span>`+
     `<span>Strategy alerts today ${c.total||0} · target <b class=up>${c.target||0}</b> · stop <b class=dn>${c.stop||0}</b> · open ${c.open||0} · win ${c.win_rate??'–'}%</span>`+
     `<span id=clock>–</span>`;
   $('login').classList.toggle('on',!!o.token&&o.token!=='CACHED');$('loginLink').href=S.login_url;
@@ -322,9 +353,24 @@ function renderTop(){const m=S.market||{},ix=m.indices||{},b=m.breadth||{};
 document.addEventListener('pointerdown',()=>{HOLD=Date.now()+1500},true);document.addEventListener('click',()=>{HOLD=Date.now()+400},true);
 const LAST={};
 function render(s){S=s;lastData=Date.now();if(Date.now()<HOLD){clearTimeout(render.t);render.t=setTimeout(()=>render(S),500);return}
-  renderTop();renderWL();renderNow();renderIntra();renderHist();renderData();for(const g of s.groups)seen.add(g.key);handleNotes(s.notes||[]);
+  renderLoad();renderPre();renderTop();renderWL();renderNow();renderDaily();renderIntra();renderHist();renderData();for(const g of s.groups)seen.add(g.key);handleNotes(s.notes||[]);
   if(!$('detail').matches(':hover'))renderDetail();first=false}
-function renderWL(){const rows=S.symbols.filter(x=>!x.index);if(!$('symList').childElementCount)$('symList').innerHTML=S.symbols.map(x=>`<option value="${x.symbol}">`).join('');
+function renderLoad(){const d=S.data_load||{},bar=$('loadBar'),ready=d.state==='READY';bar.classList.toggle('done',ready);if(ready)return;
+  const total=Math.max(1,+d.total||1),done=Math.min(total,+d.done||0),pct=Math.round(done/total*100),phase=d.phase||'STARTING';
+  $('loadFill').style.width=Math.max(4,pct)+'%';
+  const labels={STARTING:'Starting dashboard',INDEX_DATA:'Loading market indices',WATCHLIST_DATA:'Loading watchlist prices',ALGORITHMS:'Evaluating algorithms',BEHAVIOUR:'Building behaviour profiles',ERROR:'Dashboard load stopped'};
+  bar.querySelector('b').textContent=labels[phase]||'Loading dashboard';
+  $('loadText').classList.toggle('dn',phase==='ERROR');$('loadText').textContent=d.error||((phase==='STARTING'?'Preparing data':`${done} of ${total}${d.current?' - '+d.current:''}`)+(d.elapsed_s?` - ${Math.round(d.elapsed_s)}s elapsed`:''));}
+function renderPre(){const p=S.premarket||{},bar=$('preBar');bar.classList.toggle('on',!!p.active);if(!p.active)return;
+  const ready=p.state==='READY',up=['GAP_UP','SLIGHT_UP'].includes(p.direction),down=['GAP_DOWN','SLIGHT_DOWN'].includes(p.direction),tag=$('preTag');
+  tag.className='tag '+(ready?(up?'up':down?'dn':'warn'):'');$('preLabel').className=ready?(up?'up':down?'dn':'warn'):'mute';$('preLabel').textContent=p.label||'Pre-market outlook unavailable';
+  if(ready){const at=p.asof?new Date(p.asof).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata'}):'?';$('preDetail').textContent=`${p.basis} ${sgn(p.move_pct)}%${p.expected_open?` - NIFTY open approx. ${num(p.expected_open,2)}`:''} - ${p.confidence.toLowerCase()} confidence - ${plain(p.source)} at ${at} IST`}
+  else $('preDetail').textContent=plain(p.reason||'Fresh official pre-market data is not available');}
+function renderWL(){const lists=S.watchlists||{Default:S.symbols.filter(x=>!x.index).map(x=>x.symbol)},names=Object.keys(lists);if(!lists[WL])WL=names[0]||'Default';
+  $('wlSelect').innerHTML=names.map(n=>`<option ${n===WL?'selected':''}>${plain(n)}</option>`).join('');
+  const wanted=new Set(lists[WL]||[]),by=Object.fromEntries(S.symbols.map(x=>[x.symbol,x]));const rows=[...wanted].map(s=>by[s]||{symbol:s,sig:{},bear:{}});
+  $('symList').innerHTML=S.symbols.map(x=>`<option value="${x.symbol}">`).join('');
+  document.querySelector('.p-wl').classList.toggle('is-empty',!rows.length);
   $('wlRows').innerHTML=rows.map(x=>{const n=Math.max(0,...Object.values(x.sig||{})),b=Math.max(0,...Object.values(x.bear||{}));const prev=LAST[x.symbol];LAST[x.symbol]=x.last;
     const fl=prev!=null&&x.last!=null&&x.last!==prev?(x.last>prev?'fl-up':'fl-dn'):'';
     return `<tr class="${x.symbol===SEL?'sel':''}" onclick="select('${x.symbol}')"><td class="${dcls(x.chg_pct)}">${x.symbol}</td><td class="n ${fl}">${px(x.last)}</td><td class=n>${pct(x.chg_pct)}</td><td class=n title="vs ${INAME[x.ref]||x.ref}${x.beta_m!=null?` · beta (month, vs watchlist) ${x.beta_m}`:''}">${x.rs==null?'–':`<span class="${dcls(x.rs)}">${sgn(x.rs)}</span>`}</td><td class=n>${n?`<span class="bd up">${n}</span>`:''} ${b?`<span class="bd dn">${b}</span>`:''}</td></tr>`}).join('');applyTable('wlRows');
@@ -332,7 +378,7 @@ function renderWL(){const rows=S.symbols.filter(x=>!x.index);if(!$('symList').ch
     return `<div class=ht style="background:${col}" onclick="select('${x.symbol}')"><b>${x.symbol}</b><span>${x.chg_pct==null?'–':sgn(x.chg_pct)+'%'}</span></div>`}).join('')}
 function tfOn(){const o={};document.querySelectorAll('#tfBox button').forEach(b=>o[b.dataset.tf]=b.classList.contains('on'));return o}
 function rowHtml(g,why){return `<tr ${why?'data-x=1':''} class="${!first&&!seen.has(g.key)?'new':''} ${g.symbol===SEL?'sel':''}" onclick="select('${g.symbol}')"><td><b>${g.symbol}</b>${g.catch_up?' <small title="before a restart; never notified">replayed</small>':''}${why?` <span class="tag warn" title="shown because you searched or selected this stock">${why}</span>`:''}</td><td>${g.tf}</td><td>${g.past?`<small>${g.bar.slice(8,10)}/${g.bar.slice(5,7)}</small> `:''}${g.bar.slice(11)}</td>
-    <td class=n><b>${g.n}</b></td><td>${confCell(g.confidence)}</td><td class=n>${entryCell(g)}</td><td class=n>${px(g.stop)}</td><td class=n>${px(g.target)}</td><td class=n>${pct(g.pnl_pct)}</td><td>${statusCell(g)}</td>
+    <td class=n title="${plain((g.items||[]).map(x=>x.name).join(', '))}"><b>${g.n}</b><br><small style="display:block;white-space:normal;max-width:210px">${plain((g.items||[]).slice(0,3).map(x=>x.name).join('; '))}</small></td><td>${confCell(g.confidence)}</td><td class=n>${entryCell(g)}</td><td class=n>${px(g.stop)}</td><td class=n>${px(g.target)}</td><td class=n>${pct(g.pnl_pct)}</td><td>${statusCell(g)}</td>
     <td>${g.conflict?`<span class="tag dn" title="bearish strategies firing on this stock and timeframe while the setup is open">${g.bear_now}</span>`:''}</td><td><button onclick="event.stopPropagation();explainSym('${g.symbol}','${g.key}')" title="plain-English explanation by your local model">Explain</button></td></tr>`}
 function renderNow(){const min=+$('fMin').value||1,kv=$('fBars').value,tf=tfOn(),sc=$('fClosed').checked,now=Date.now();
   const k=+kv,long=['day','week','month'].includes(kv);
@@ -340,49 +386,62 @@ function renderNow(){const min=+$('fMin').value||1,kv=$('fBars').value,tf=tfOn()
   const why=g=>{const r=[];if(!tf[g.tf])r.push(`${g.tf} switched off`);if(g.n<min)r.push(`agree ${g.n} < ${min}`);if(!inWin(g))r.push('older than window');if(!sc&&!g.past&&g.setup_state!=='OPEN')r.push(`${g.setup_state.toLowerCase()}`);return r.join(' · ')};
   const rows=S.groups.filter(g=>!why(g)).sort((a,b)=>b.bar.localeCompare(a.bar)||b.n-a.n);
   const q=($('nowRows').closest('table')._f||'').trim().toUpperCase(),focus=new Set([SEL,...(q?S.symbols.map(x=>x.symbol).filter(x=>x.includes(q)):[])].filter(Boolean));
-  const extra=S.groups.filter(g=>focus.has(g.symbol)&&why(g)).sort((a,b)=>b.bar.localeCompare(a.bar)).slice(0,25);
-  $('nowSub').textContent=`${rows.length} shown${long?` · ${kv==='day'?'today':'today + earlier sessions (dated rows, closed results shown)'}`:''}`;
+  const extra=S.groups.filter(g=>tf[g.tf]&&focus.has(g.symbol)&&why(g)).sort((a,b)=>b.bar.localeCompare(a.bar)).slice(0,25);
+  const liveStocks=(S.symbols||[]).filter(x=>Object.entries(x.sig||{}).some(([k,v])=>tf[k]&&v>0)),liveRules=liveStocks.reduce((n,x)=>n+Object.entries(x.sig||{}).filter(([k])=>tf[k]).reduce((a,[,v])=>a+(+v||0),0),0);
+  const feed=S.feed?.state||'?',sh=S.strategy_history||{};$('nowSub').textContent=`${rows.length} shown · ${liveRules} rule${liveRules===1?'':'s'} firing now on ${liveStocks.length} stock${liveStocks.length===1?'':'s'}${long?` · ${kv==='day'?'today':'today + earlier sessions (dated rows, closed results shown)'}`:''}${sh.state!=='READY'?` · strategy baseline loading ${sh.ready||0}/${sh.total||'?'} stocks (${sh.required_sessions||20} prior sessions required)`:''}${feed==='LIVE'?'':` · feed ${feed.toLowerCase()}; no new live intraday edge`}`;
   const syms=[...new Set(extra.map(g=>g.symbol))].join(', ');
   $('nowRows').innerHTML=(rows.map(g=>rowHtml(g,'')).join('')
     ||`<tr><td colspan=12 class=mute style="height:60px;text-align:center">No setup matches the filters (agree ≥ ${min}, window, timeframes${sc?'':', open only'}).</td></tr>`)
     +(extra.length?`<tr><td colspan=12 class=sec style="background:var(--panel2)">Also for ${syms} · outside your current filters (reason shown on each row)</td></tr>`+extra.map(g=>rowHtml(g,why(g))).join(''):'')
     +(focus.size&&!extra.length&&!rows.some(g=>focus.has(g.symbol))&&SEL&&!ISIX(SEL)?`<tr><td colspan=12 class=mute style="text-align:center">${SEL}: no setups today on any timeframe.</td></tr>`:'');
+  if(!rows.length){const top=S.groups.filter(g=>tf[g.tf]&&g.n>=min).sort((a,b)=>b.bar.localeCompare(a.bar)||b.n-a.n).slice(0,50),msg=sh.state!=='READY'?`Strategy baseline is loading (${sh.ready||0}/${sh.total||'?'} stocks ready). Historical rows are shown below.`:liveRules?`${liveRules} live rule${liveRules===1?' is':'s are'} firing on ${liveStocks.map(x=>x.symbol).join(', ')}, but no new rising-edge setup meets Agree ≥ ${min}. Historical rows are shown below.`:'No current rule is firing and no new setup matches. Historical rows are shown below.';$('nowRows').innerHTML=`<tr><td colspan=12 class=sec>${msg}</td></tr>`+top.map(g=>rowHtml(g,'')).join('')}
   applyTable('nowRows')}
 function renderIntra(){const ev=S.intraday_events||[],m=S.intraday_mkt30;$('mkt30').textContent=m==null?'':`· watchlist ${sgn(m)}% in last 30 min`;
   $('intraTop').innerHTML=ev.slice(0,14).map(e=>`<li onclick="select('${e.symbol}')"><span class=tm>${e.at}</span><span class=tx><span class="${e.side==='up'?'up':'dn'}">${e.side==='up'?'▲':'▼'}</span> <b>${e.symbol}</b> ${e.headline}</span></li>`).join('')||'<li class=mute>No intraday event yet (checked every minute).</li>'}
+function renderDaily(){const enabled=tfOn(),rows=(S.daily_signals||[]).filter(r=>enabled[r.tf]!==false),pane=$('dailyPane'),current=rows.filter(r=>r.actionable).length,today=rows.filter(r=>r.date===S.day).length;
+  pane.classList.toggle('is-empty',!rows.length);$('activityPane').classList.toggle('is-empty',!(S.intraday_events||[]).length&&!(B?.changes||[]).length);
+  if(S.data_load?.phase==='ALGORITHMS'&&!rows.length){$('dailySub').textContent=`Scanning ${S.data_load.done||0} of ${S.data_load.total||'?'} stocks...`;$('dailyRows').innerHTML='<tr><td colspan=11><div class=empty-state>Algorithm results will appear here as each batch completes.</div></td></tr>';return}
+  const bytf={};rows.forEach(r=>bytf[r.tf]=(bytf[r.tf]||0)+1);$('dailySub').textContent=S.daily_error?S.daily_error:rows.length?`${today} trigger${today===1?'':'s'} today · ${current} next-open candidate${current===1?'':'s'} · ${Object.entries(bytf).map(([k,v])=>`${k} ${v}`).join(' · ')} · computed ${S.daily_computed||''}`:'No recent trigger; originals and seven distinct daily agent candidates are still evaluated.';
+  const evidence=e=>e&&e.trades?`${Math.round((e.win_weighted??e.win)*100)}% win - PF ${num(e.profit_factor_weighted??e.profit_factor,2)} - ${e.trades} trades`:'No comparable CONFIRM evidence';
+  $('dailyRows').innerHTML=rows.slice(0,300).map(r=>`<tr onclick="openAlgo('${r.symbol}','${r.tf}')" class="${r.actionable?'new':''}"><td>${r.bar.slice(5)}</td><td><b>${r.symbol}</b></td><td>${r.tf}</td><td><span class="tag ${r.source==='AGENT'?'src-agent':''}">${r.source==='AGENT'?'Agent':'Original'}</span></td><td title="${plain(r.rule||r.strategy)}" style="white-space:normal;min-width:200px">${plain(r.name)}<br><small>${plain(r.reason||'Rule triggered on completed candle')}</small></td><td><span class="tag ${r.side==='BUY'?'up':'dn'}">${r.side==='BUY'?'BUY':'BEARISH'}</span></td><td class=n title="${r.entry_basis==='SIGNAL_CLOSE_REFERENCE'?'Signal-close reference; next fill is not known yet':'Observed next-bar open'}">${px(r.entry)}</td><td class=n>${px(r.stop)}</td><td class=n>${px(r.target)}</td><td><small>${r.source==='AGENT'?evidence(r.evidence):'Original rule - no agent uplift claim'}</small></td><td><span class="tag ${r.actionable?'acc':r.current?'warn':''}">${r.status==='NEXT_OPEN'?'NEXT OPEN':r.status==='OPEN_PASSED'?'OPEN PASSED':r.status==='LATEST_STORED'?'LATEST STORED':'PAST'}</span></td></tr>`).join('')||`<tr><td colspan=11><div class=empty-state>${S.daily_error?plain(S.daily_error):'Completed candles are loading. This panel collapses when there is no signal.'}</div></td></tr>`}
 function renderHist(){if(!$('tab-hist').classList.contains('on'))return;const min=+$('hMin').value||1,op=$('hOpen').checked,q=$('hSym').value.trim().toUpperCase();
   $('histRows').innerHTML=S.groups.filter(g=>g.n>=min&&(!op||g.setup_state==='OPEN')&&(!q||g.symbol.includes(q))).slice(0,400).map(g=>`<tr onclick="select('${g.symbol}',true)"><td>${g.created}${g.catch_up?' <small>replayed</small>':''}</td><td><b>${g.symbol}</b></td><td>${g.tf}</td><td>${g.bar.slice(11)}</td><td class=n>${g.n}</td><td>${confCell(g.confidence)}</td><td class=n>${entryCell(g)}</td><td class=n>${px(g.stop)}</td><td class=n>${px(g.target)}</td><td class=n>${px(g.last)}</td><td class=n>${pct(g.pnl_pct)}</td><td class=n>${sgn(g.mfe_pct)} / ${sgn(g.mae_pct)}</td><td>${statusCell(g)}</td></tr>`).join('');applyTable('histRows')}
-function renderData(){const L=S.link||{},ls=L.stream||{},sy=L.sync||{},ci=sy.cloud_inventory||{},sm=sy.summary||{},hb=S.heartbeat||{},o=S.oracle||{},U=sy.universe||{},LR=S.learning||{};
-  $('linkK').innerHTML=[['Push stream',ls.state,`${ls.lines||0} bars · reconnects ${ls.reconnects||0}`,ls.state==='CONNECTED'],['Collector',o.collector_pid?'running':'stopped',`cycle ${hb.cycle_seconds??'–'} s · failures ${hb.failures_total??0}`,!!o.collector_pid],
-    ['PC watcher',sy.state,`pulled ${sy.pulled_total||0} files · checked ${sy.last_run||'–'}`,/IN_SYNC/.test(sy.state||'')],['Cloud filler',ci.state,`${ci.missing_total??'–'} sessions to fetch`,ci.state==='COMPLETE'],
-    ['Your 50 stocks',`${sm.OK||0} complete · ${sm.PROBLEM||0} problem`,`${(sm.SYNCING||0)+(sm.WAITING_CLOUD||0)} still filling (full window)`,!sm.PROBLEM&&!(sm.SYNCING||sm.WAITING_CLOUD)],
-    ['Universe download',U.total?`${U.complete} / ${U.total} complete`:'–',U.current?`now downloading ${U.current.replace(/-EQ$/,'')}`:'',U.total&&U.complete===U.total],
-    ['Learning',`${LR.researched??0} stocks researched`,(LR.last||[]).slice(-1)[0]||'waiting for the first complete stock',!!LR.researched],
-    ['Results',LR.scorecard?`scorecard ${LR.scorecard}`:'not yet',LR.profiles?`profiles ${LR.profiles}`:'after your 50 are researched',!!LR.scorecard]].map(([t,v,d,g])=>`<div class=kpi><small>${t}</small><b class="${g?'up':'warn'}">${v||'–'}</b><br><small style="text-transform:none;letter-spacing:0">${d}</small></div>`).join('')+(sy.error?`<div class="kpi dn">${sy.error}</div>`:'');
-  $('linkSub').textContent=sy.expected_window?`expected: every NSE session ${sy.expected_window.join(' → ')} (oldest day Shoonya still serves → today)`:'';if(!$('tab-data').classList.contains('on'))return;const ord={PROBLEM:0,WAITING_CLOUD:1,SYNCING:2,OK:3};
-  $('syncRows').innerHTML=Object.entries(sy.symbols||{}).sort((a,b)=>ord[a[1].status]-ord[b[1].status]).map(([k,v])=>`<tr><td><b>${k.replace(/-EQ$/,'')}</b></td><td><span class="tag ${{OK:'up',PROBLEM:'dn'}[v.status]||'warn'}">${v.status}</span></td><td class=n>${v.missing}</td><td class=n>${v.on_cloud||''}</td><td><small>${(v.waiting_cloud||[]).slice(0,4).join(', ')}</small></td><td>${v.daily_last||'–'}</td><td style="white-space:normal"><small class=dn>${v.cloud_health?.status==='PROBLEM'?v.cloud_health.detail:''}</small><small>${v.cloud_health?.status==='RETRYING'?v.cloud_health.detail:''}</small></td><td>${v.status==='PROBLEM'||v.cloud_health?.status==='RETRYING'?`<button class=owner-only onclick="resetSym('${k}')">Retry now</button>`:''}</td></tr>`).join('');applyTable('syncRows')}
+function renderData(){const sy=S.link?.sync||{},o=S.oracle||{},U=sy.universe||{},LR=S.learning||{},entries=Object.entries(sy.symbols||{}),dates=entries.map(([k,v])=>v.daily_last).filter(Boolean).sort(),latest=dates.at(-1),earliest=dates[0];
+  const lag=entries.filter(([k,v])=>v.status!=='OK'||v.missing>0||(latest&&v.daily_last<latest));
+  const cards=[['Daily candles on PC',earliest||'Unavailable',earliest===latest?'All monitored stocks through this date':`Oldest ${earliest||'?'} · newest ${latest||'?'}`],
+    ['Watchlist data',`${entries.length-lag.length} / ${entries.length} current`,`${lag.length} stocks need attention · checked ${sy.last_run||'?'}`],
+    ['Live collector',o.collector_pid?'Running':'Stopped',o.collector_pid?'Collecting minute bars':'Use Start collector; reconnect Shoonya if token expired'],
+    ['Universe download',`${U.complete||0} / ${U.total||'?'}`,U.current?`Downloading ${U.current}`:'See watchlist completeness separately'],
+    ['Research coverage',`${LR.researched||0} stocks recorded`,'This feeder ledger is separate from your Nifty100 agent run. It does not establish all training is complete.'],
+    ['Strategy evaluation report',LR.scorecard||'Unavailable','Scorecard = historical strategy ranking and validation results; not a live signal or a training-completion count.'],
+    ['Behaviour profiles',`${Object.keys(B?.profiles||{}).length} available`,`Descriptive candle statistics · as of ${B?.last_completed_session||'loading'}`]];
+  $('linkK').innerHTML=cards.map(([t,v,d])=>`<div class=kpi style="max-width:340px;white-space:normal"><small>${t}</small><b>${plain(String(v))}</b><p>${plain(d)}</p></div>`).join('');
+  $('linkSub').textContent=`Daily synced through ${earliest||'unknown'} · ${lag.length} lagging or incomplete. Live minute feed: ${S.feed?.state||'?'}`;
+  $('syncRows').innerHTML=lag.map(([k,v])=>`<tr><td>${k.replace(/-EQ$/,'')}</td><td>${v.status}</td><td>${v.missing||0}</td><td>${v.on_cloud||''}</td><td>${(v.waiting_cloud||[]).slice(0,4).join(', ')}</td><td>${v.daily_last||'Missing'}</td><td style="white-space:normal">${plain(v.cloud_health?.detail||'')}</td><td><button onclick="resetSym('${k}')">Retry</button></td></tr>`).join('')||'<tr><td colspan=8 style="padding:24px">All monitored stocks are current against the latest stored daily date. No laggards to display.</td></tr>';applyTable('syncRows')}
 /* ---------------- behaviour ---------------- */
+function behWords(p){const x=p.M||p.W||{},d=x.direction||'unclear',c=x.character||'mixed',v=x.volatility||'unknown';return plain(`Over the recent month: ${d.toLowerCase()} direction, ${c.toLowerCase().replaceAll('-',' ')} price movement and ${v.toLowerCase().replaceAll('-',' ')} volatility. ${x.ret_pct!=null?'Return '+x.ret_pct+'%.':''}`)}
 function renderBeh(){if(!B||!B.profiles){$('chgSub').textContent=B?.error||'computing…';return}const byS={};for(const c of B.changes)(byS[c.symbol]=byS[c.symbol]||[]).push(c);
   const conf=B.changes.filter(c=>c.status==='CONFIRMED').length;$('bBadge').textContent=conf||'';$('bBadge').style.display=conf?'':'none';$('chgSub').textContent=`behaviour computed ${B.computed}`;const ls=B.last_completed_session;if(ls){const [y,m,dd]=ls.split('-');$('chgHdr').textContent=`Behaviour changes · as of close ${+dd} ${MON[+m-1]} · next update after today's close`;$('chgHdr').title='Multi-day changes use completed sessions only (no look-ahead). Today is shown live in the intraday list. CONF = confirmed (significant after correcting for testing 50 stocks, persists 4-5 of the last 5 sessions); EMRG = emerging (weaker evidence, watch only).'}
   $('chgTop').innerHTML=B.changes.slice(0,14).map(c=>`<li onclick="select('${c.symbol}')"><span class=tm>${c.since&&c.since!=='None'?c.since.slice(5):''}</span><span class=tx><span class="tag ${c.status==='CONFIRMED'?'acc':''}">${c.status==='CONFIRMED'?'CONF':'EMRG'}</span> <b>${c.symbol}</b> ${c.phrase} <small>${c.persist}/5${c.scope==='MARKET-WIDE'?' · market-wide':''}</small></span></li>`).join('')||'<li class=mute>No behaviour change detected.</li>';
   const mp=B.market.profile;$('mktK').innerHTML=['W','M','Q','Y'].map(k=>`<div class=kpi><small>Watchlist ${k} · ${sgn(mp[k]?.ret_pct)}%</small>${chips(mp[k]?.label)}</div>`).join('')+(B.market.changes.length?`<div class=kpi><small>Market-wide shift</small><b class=warn>${B.market.changes.map(c=>c.phrase).join('; ')}</b></div>`:'');
-  const only=$('onlyChg').checked;$('behRows').innerHTML=Object.entries(B.profiles).filter(([s])=>!only||byS[s]).sort((a,b)=>(byS[b[0]]?.length||0)-(byS[a[0]]?.length||0)).map(([s,p])=>`<tr onclick="select('${s}',true)"><td><b>${s}</b></td><td><span class=chips>${(byS[s]||[]).map(c=>`<span class="tag ${c.status==='CONFIRMED'?'acc':''}" title="${c.text}">${c.phrase}</span>`).join('')}</span></td>${['D','W','M','Q','Y'].map(k=>`<td>${chips(p[k]?.label)}</td>`).join('')}</tr>`).join('');applyTable('behRows')}
+  const only=$('onlyChg').checked;$('behRows').innerHTML=Object.entries(B.profiles).filter(([s])=>!only||byS[s]).sort((a,b)=>(byS[b[0]]?.length||0)-(byS[a[0]]?.length||0)).map(([s,p])=>`<tr onclick="select('${s}',true)"><td><b>${s}</b><p style="white-space:normal;min-width:200px">${behWords(p)}</p></td><td><span class=chips>${(byS[s]||[]).map(c=>`<span class="tag ${c.status==='CONFIRMED'?'acc':''}" title="${c.text}">${c.phrase}</span>`).join('')}</span></td>${['D','W','M','Q','Y'].map(k=>`<td>${chips(p[k]?.label)}</td>`).join('')}</tr>`).join('');applyTable('behRows')}
 async function behav(){try{B=await (await fetch('/api/behaviour')).json();renderBeh();if(S)renderDetail()}catch(e){}}
 /* ---------------- detail pane ---------------- */
 const XP={},XS={};
 const PHONE=matchMedia('(max-width:760px)');
 function pane(p){const m=$('tab-ws');m.dataset.p=p;document.querySelectorAll('#mnav button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));try{localStorage.setItem('gplmPane',p)}catch(e){}if(p==='chart'&&CH)setTimeout(()=>CH.timeScale().fitContent(),60)}
 function userPick(){const e=window.event;return !!(e&&(e.type==='click'||e.type==='change'||e.type==='keydown'))}
-function select(s,switchTab){const changed=SEL!==s;if(PHONE.matches&&userPick())setTimeout(()=>pane('chart'),0);SEL=s;try{localStorage.setItem('gplmSel',s)}catch(e){}if(switchTab)tab('ws');if(changed)FOCUS=null;if(S){renderWL();renderNow()}renderDetail();if(changed||switchTab)loadChart(true)}
+function select(s,switchTab){s=String(s).trim().toUpperCase();const changed=SEL!==s;if(PHONE.matches&&userPick())setTimeout(()=>pane('chart'),0);SEL=s;try{localStorage.setItem('gplmSel',s)}catch(e){}if(changed)FOCUS=null;try{if(switchTab)tab('ws');if(S){renderWL();renderNow()}renderDetail()}finally{if(changed||switchTab)loadChart(true)}}
+function openAlgo(s,tf){select(s,true);setCtf(tf==='1d'?'1D':tf)}
 function renderDetail(){if(!S||!SEL)return;const s=SEL,x=S.symbols.find(z=>z.symbol===s)||{},isIx=ISIX(s),ixd=(S.market?.indices||{})[s];
   const last=isIx&&ixd?ixd.last:x.last,chg=isIx&&ixd?ixd.chg_pct:x.chg_pct,it=(S.intraday||{})[s];
   $('dHead').innerHTML=`<div><span class=sym>${INAME[s]||s}</span> <small>${isIx?'Index':'NSE · EQ'}${x.t?` · ${x.t} IST`:''}</small></div><div><span class=px>${px(last)}</span><span class=chg>${pct(chg)}</span></div>
     <div class=kv>${!isIx?`<span>RS vs ${INAME[x.ref]||'index'} <b class="${dcls(x.rs)}">${x.rs==null?'–':sgn(x.rs)+'%'}</b></span><span>Beta (M) <b>${x.beta_m??'–'}</b></span>`:''}${it?`<span>VWAP <b>${px(it.vwap)}</b></span><span>Vol pace <b>${it.vol_pace??'–'}×</b></span><span>30 min <b class="${dcls(it.ret30)}">${sgn(it.ret30)}%</b></span>`:''}
     ${!isIx?`<span>Bullish now <b class=up>${Math.max(0,...Object.values(x.sig||{}))}</b></span><span>Bearish now <b class=dn>${Math.max(0,...Object.values(x.bear||{}))}</b></span>`:''}</div>`;
   if(isIx){$('dBody').innerHTML='<div class="box"><div class=h>Index</div><div class=xp>Context only: no strategies are evaluated on indices. Use “Compare index” on a stock chart to see a stock relative to its index.</div></div>';return}
-  const gs=S.groups.filter(g=>g.symbol===s),p=B?.profiles?.[s]||{},ch=(B?.changes||[]).filter(c=>c.symbol===s),sy=(S.link?.sync?.symbols||{})[s+'-EQ'],be=(S.bear_events||[]).filter(e=>e.symbol===s),ie=(S.intraday_events||[]).filter(e=>e.symbol===s);
+  const gs=S.groups.filter(g=>g.symbol===s&&!g.past),p=B?.profiles?.[s]||{},ch=(B?.changes||[]).filter(c=>c.symbol===s),sy=(S.link?.sync?.symbols||{})[s+'-EQ'],be=(S.bear_events||[]).filter(e=>e.symbol===s),ie=(S.intraday_events||[]).filter(e=>e.symbol===s);
   const xs=XS[s],xg=xs?S.groups.find(g=>g.key===xs.key):null;
-  const ai=`<div class=box><div class=h>Explanation <small style="text-transform:none;letter-spacing:0">${xg?`${xg.tf} setup at ${xg.bar.slice(11)} · `:''}local model · research only</small></div><div class=xp>${xs?(xs.busy?'Working… (15–45 s)':(XP[xs.key]||'')):'Press “Explain” on a setup to get a plain-English summary from your local model.'}</div></div>`;
+  const ai=`<div class=box><div class=h>Explanation <small style="text-transform:none;letter-spacing:0">${xg?`${xg.tf} setup at ${xg.bar.slice(11)} · `:''}recorded rules and evidence</small></div><div class=xp>${xs?(xs.busy?'Working… (15–45 s)':(XP[xs.key]||'')):'Press “Explain” for its rules, levels and confidence evidence.'}</div></div>`;
   $('dBody').innerHTML=ai+
    `<div class=sec>Setups today (${gs.length}) · click a row to draw its levels</div><table><thead><tr><th>Bar</th><th>TF</th><th class=n>Agree</th><th>Conf.</th><th class=n>Entry</th><th>Status</th><th></th></tr></thead><tbody>${gs.map(g=>`<tr class="${g.key===FOCUS?'sel':''}" onclick="focusSetup('${g.key}')"><td>${g.bar.slice(11)}</td><td>${g.tf}</td><td class=n>${g.n}</td><td>${confCell(g.confidence)}</td><td class=n>${px(g.entry)}</td><td>${statusCell(g)}</td><td><button onclick="event.stopPropagation();explainSym('${s}','${g.key}')">Explain</button></td></tr>`).join('')||'<tr><td colspan=7 class=mute>No setups today.</td></tr>'}</tbody></table>`+
    `<div class=sec>Today, intraday${it?` · as of ${it.at}`:''}</div><div style="padding:0 10px 6px">${it?`<small>Day ${sgn(it.ret_day)}% · last 30 min ${sgn(it.ret30)}% (typical ±${it.typ30??'–'}%) · ${it.summary} · vs the same time over ${it.baseline_sessions} sessions</small>`:'<small>–</small>'}</div><ul class=ev>${ie.map(e=>`<li><span class=tm>${e.at}</span><span class=tx>${e.headline}<br><small>${e.detail}</small></span></li>`).join('')}</ul>`+
@@ -390,13 +449,13 @@ function renderDetail(){if(!S||!SEL)return;const s=SEL,x=S.symbols.find(z=>z.sym
    `<div class=sec>Behaviour changes</div><ul class=ev>${ch.map(c=>`<li><span class=tx><span class="tag ${c.status==='CONFIRMED'?'acc':''}">${c.status}</span> ${c.text}</span></li>`).join('')||'<li class=mute>None detected.</li>'}</ul>`+
    `<div class=sec>Bearish warnings (${be.length}) · short strategies, warnings only</div><ul class=ev>${be.slice(0,20).map(e=>`<li><span class=tm>${e.bar.slice(11)}</span><span class=tx><span class=dn>${e.tf}</span> ${e.name} <small>${e.strategy} · ${px(e.close)}</small></span></li>`).join('')||'<li class=mute>None.</li>'}</ul>`+
    `<div class=sec>Data</div><div style="padding:0 10px 10px"><small>${sy?`${sy.status} · ${sy.missing} of the last 60 sessions missing locally · daily to ${sy.daily_last||'–'}`:'–'}</small></div>`}
-async function explainSym(sym,k){if(SEL!==sym)select(sym);XS[sym]={key:k,busy:true};renderDetail();try{const r=await post('/api/explain',{key:k});XP[k]=r.ok?plain(r.text):`Not available: ${r.error}`}catch(e){XP[k]='Request failed'}XS[sym]={key:k,busy:false};if(SEL===sym)renderDetail()}
+async function explainSym(sym,k){if(SEL!==sym)select(sym);XS[sym]={key:k,busy:true};renderDetail();$('dBody').scrollTop=0;try{const r=await post('/api/explain',{key:k});XP[k]=r.ok?plain(r.text):`Not available: ${r.error}`}catch(e){XP[k]='Request failed'}XS[sym]={key:k,busy:false};if(SEL===sym){renderDetail();$('dBody').scrollTop=0}}
 /* ---------------- chart ---------------- */
-let CH=null,CS=null,VS=null,VW=null,CMP1=null,CMP2=null,LINES=[],FOCUS=null,chartKey='';
+let CH=null,CS=null,VS=null,VW=null,CMP1=null,CMP2=null,LINES=[],FOCUS=null,chartKey='',chartSymbol='',chartRequest=0;
 function css(v){return getComputedStyle(document.documentElement).getPropertyValue(v).trim()}
 function mkChart(){if(!window.LightweightCharts){$('leg').textContent='Chart library could not load (offline?)';return}
   if(CH){CH.remove();CH=null;LINES=[]}
-  CH=LightweightCharts.createChart($('chart'),{autoSize:true,layout:{background:{type:'solid',color:css('--panel')},textColor:css('--mute'),fontFamily:'IBM Plex Sans',fontSize:11},
+  criterionSeries=[];CH=LightweightCharts.createChart($('chart'),{autoSize:true,layout:{background:{type:'solid',color:css('--panel')},textColor:css('--mute'),fontFamily:'IBM Plex Sans',fontSize:11},
     grid:{vertLines:{color:css('--line')},horzLines:{color:css('--line')}},rightPriceScale:{borderColor:css('--line')},timeScale:{borderColor:css('--line'),timeVisible:true,secondsVisible:false},crosshair:{mode:0}});
   CS=CH.addCandlestickSeries({upColor:css('--up'),downColor:css('--down'),borderVisible:false,wickUpColor:css('--up'),wickDownColor:css('--down'),priceLineColor:css('--mute')});
   VS=CH.addHistogramSeries({priceScaleId:'vol',priceFormat:{type:'volume'},color:css('--line2'),lastValueVisible:false,priceLineVisible:false});CH.priceScale('vol').applyOptions({scaleMargins:{top:.82,bottom:0}});
@@ -405,8 +464,11 @@ function mkChart(){if(!window.LightweightCharts){$('leg').textContent='Chart lib
   CMP2=CH.addLineSeries({priceScaleId:'cmp',color:css('--mute'),lineWidth:1,lineStyle:2,priceLineVisible:false,lastValueVisible:true,visible:false});
   CH.priceScale('cmp').applyOptions({visible:false,scaleMargins:{top:.1,bottom:.25}})}
 const cmpRef=()=>{const x=(S?.symbols||[]).find(z=>z.symbol===SEL);return x&&x.ref?x.ref:'NIFTY'};
-async function loadChart(force){if(!SEL)return;if(!CH)mkChart();if(!CH)return;const key=SEL+'|'+CTF;
-  try{const d=await (await fetch(`/api/bars?s=${encodeURIComponent(SEL)}&tf=${CTF}`)).json();if(SEL+'|'+CTF!==key)return;
+async function loadChart(force){if(!SEL)return;const key=SEL+'|'+CTF,request=++chartRequest;
+  if(chartSymbol!==SEL){mkChart();chartSymbol=SEL;chartKey=''}else if(!CH)mkChart();if(!CH)return;
+  if(force){CS.setData([]);VS.setData([]);VW.setData([]);CS.setMarkers([]);$('leg').textContent=`Loading ${SEL} · ${CTF}…`}
+  try{const response=await fetch(`/api/bars?s=${encodeURIComponent(SEL)}&tf=${CTF}`,{cache:'no-store'});if(!response.ok)throw new Error(`HTTP ${response.status}`);const d=await response.json();if(SEL+'|'+CTF!==key||request!==chartRequest)return;
+    if(!d.candles?.length){$('leg').textContent=`${SEL} · ${CTF}: no stored candles available`;return}
     if(CTF==='1m'||CTF==='5m'){const dd=t=>new Date(t*1000).toISOString().slice(0,10),last=d.candles.length?dd(d.candles[d.candles.length-1].time):'';d.candles=d.candles.filter(c=>dd(c.time)===last);d.vwap=(d.vwap||[]).filter(c=>dd(c.time)===last)}
     CS.setData(d.candles.map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close})));
     VS.setData(d.candles.map(c=>({time:c.time,value:c.value||0,color:c.close>=c.open?css('--flash-up'):css('--flash-dn')})));VW.setData(d.vwap||[]);
@@ -419,12 +481,13 @@ async function loadChart(force){if(!SEL)return;if(!CH)mkChart();if(!CH)return;co
     const cs=d.candles,t0=cs.length?cs[0].time:0,snap=t=>{let b=null;for(const c of cs){if(c.time<=t)b=c.time;else break}return b};
     const minA=+$('fMin').value||1;const mk=CTF==='1D'?[]:[...sets.filter(x=>x.n>=minA||x.key===FOCUS).map(x=>({time:snap(x.time-60),position:'belowBar',color:x.state==='STOP'?css('--down'):x.state==='TARGET'?css('--up'):css('--accent'),shape:'arrowUp',text:String(x.n)})),
       ...(d.bearish||[]).filter(e=>e.tf===CTF).map(e=>({time:snap(e.time-60),position:'aboveBar',color:css('--down'),shape:'arrowDown',text:''}))].filter(m=>m.time!=null&&m.time>=t0).sort((a,b)=>a.time-b.time);
-    CS.setMarkers(mk);
-    await loadCompare(d);
+    CS.setMarkers(mk);$('screenChartRule').textContent='';drawCriteria(d);
+    await loadCompare(d,key,request);if(SEL+'|'+CTF!==key||request!==chartRequest)return;
     $('leg').innerHTML=`${INAME[SEL]||SEL} · ${CTF}${d.vwap&&d.vwap.length?' · <span style="color:var(--accent)">VWAP</span>':''}${FOCUS?' · selected setup':open.length?' · latest open setup':''}${CMP1.options().visible?` · % from prev close: <b>${SEL}</b> vs <span>${INAME[cmpRef()]}</span> (dashed)`:''}`;
-    if(force||chartKey!==key){CH.timeScale().fitContent();chartKey=key}}catch(e){$('leg').textContent='Chart data unavailable'}}
-async function loadCompare(d){const on=$('cmp').checked&&CTF!=='1D'&&!ISIX(SEL);CMP1.applyOptions({visible:on});CMP2.applyOptions({visible:on});CH.priceScale('cmp').applyOptions({visible:false});if(!on)return;
+    if(force||chartKey!==key){CH.priceScale('right').applyOptions({autoScale:true});CH.timeScale().fitContent();chartKey=key}}catch(e){if(request===chartRequest){CS.setData([]);$('leg').textContent=`${SEL} · ${CTF}: chart unavailable (${e.message})`}}}
+async function loadCompare(d,key,request){const on=$('cmp').checked&&CTF!=='1D'&&!ISIX(SEL);CMP1.applyOptions({visible:on});CMP2.applyOptions({visible:on});CH.priceScale('cmp').applyOptions({visible:false});if(!on)return;
   const r=await (await fetch(`/api/bars?s=${cmpRef()}&tf=${CTF}`)).json();const day=t=>new Date(t*1000).toISOString().slice(0,10),today=d.candles.length?day(d.candles[d.candles.length-1].time):'';
+  if(SEL+'|'+CTF!==key||request!==chartRequest)return;
   const reb=(cs,pc)=>pc?cs.filter(c=>day(c.time)===today).map(c=>({time:c.time,value:+((c.close/pc-1)*100).toFixed(3)})):[];
   CMP1.setData(reb(d.candles,d.prev_close));CMP2.setData(reb(r.candles,r.prev_close))}
 function focusSetup(k){if(PHONE.matches&&userPick())setTimeout(()=>pane('chart'),0);FOCUS=FOCUS===k?null:k;const g=S.groups.find(x=>x.key===k);if(FOCUS&&g&&g.tf!==CTF&&g.tf!=='30m')setCtf(g.tf);else{renderDetail();loadChart(false)}}
@@ -454,7 +517,8 @@ function tab(t){track('TAB',t);if(t==='vis')renderVis();document.querySelectorAl
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.t));
 document.querySelectorAll('#mnav button').forEach(b=>b.onclick=()=>pane(b.dataset.p));
 try{const p=localStorage.getItem('gplmPane');if(p&&['sig','wl','chart'].includes(p))pane(p)}catch(e){}
-['fMin','fBars','fClosed'].forEach(i=>$(i).oninput=()=>{saveView();S&&renderNow()});document.querySelectorAll('#tfBox button').forEach(b=>b.onclick=()=>{b.classList.toggle('on');S&&renderNow()});
+['fMin','fBars','fClosed'].forEach(i=>$(i).oninput=()=>{saveView();S&&renderNow()});document.querySelectorAll('#tfBox button').forEach(b=>b.onclick=()=>{b.classList.toggle('on');if(S){renderNow();renderDaily()}});
+$('resetFilters').onclick=()=>{$('fMin').value=1;$('fBars').value='day';$('fClosed').checked=true;document.querySelectorAll('#tfBox button').forEach(b=>b.classList.add('on'));const t=$('nowRows').closest('table');if(t._f!==undefined)t._f='';const fl=t.closest('.pane')?.querySelector('.flt');if(fl)fl.value='';saveView();if(S){renderNow();renderDaily()}};
 ['hMin','hOpen','hSym'].forEach(i=>$(i).oninput=()=>S&&renderHist());$('onlyChg').onchange=renderBeh;
 $('wlT').onclick=()=>{$('wlT').classList.add('on');$('wlH').classList.remove('on');$('wlBody').style.display='';$('heatBody').style.display='none'};
 $('wlH').onclick=()=>{$('wlH').classList.add('on');$('wlT').classList.remove('on');$('wlBody').style.display='none';$('heatBody').style.display=''};
@@ -464,7 +528,52 @@ $('saveSet').onclick=()=>{CFG={mode:document.querySelector('input[name=mode]:che
 $('bell').onclick=()=>{$('setPop').classList.remove('on');$('bellPop').classList.toggle('on');unread=0;renderBell()};$('bellAll').onchange=renderBell;
 $('themeBtn').onclick=()=>{const d=document.documentElement;d.dataset.theme=d.dataset.theme==='dark'?'light':'dark';saveView();mkChart();loadChart(true)};
 async function post(p,b){const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json()}
+async function wlAction(action,extra={}){const r=await post('/api/watchlists',{action,name:WL,...extra});if(!r.ok){toast(r.error||'Watchlist update failed');return false}await refresh();return true}
+$('wlSelect').onchange=()=>{WL=$('wlSelect').value;try{localStorage.setItem('gplmWatchlist',WL)}catch(e){}renderWL()};
+$('wlNew').onclick=async()=>{const name=(prompt('New watchlist name')||'').trim();if(!name)return;const r=await post('/api/watchlists',{action:'create',name});if(!r.ok)return toast(r.error||'Could not create watchlist');WL=name;try{localStorage.setItem('gplmWatchlist',WL)}catch(e){}await refresh()};
+$('wlRename').onclick=async()=>{const name=(prompt('Rename watchlist',WL)||'').trim();if(!name||name===WL)return;const old=WL;if(await wlAction('rename',{new_name:name})){WL=name;try{localStorage.setItem('gplmWatchlist',WL)}catch(e){}await refresh()}};
+$('wlDelete').onclick=async()=>{if(!confirm(`Delete watchlist "${WL}"? Stocks also present in other lists remain signal-enabled.`))return;if(await wlAction('delete')){WL=Object.keys(S.watchlists||{})[0]||'Default';await refresh()}};
+$('wlAdd').onclick=async()=>{const symbol=$('wlSymbol').value.trim().toUpperCase().replace(/-EQ$/,'');if(!symbol)return;if(await wlAction('add',{symbol})){$('wlSymbol').value='';toast(`${symbol} added; stored candles scan now${S.oracle?.collector_pid?' · restart collector to add its live stream':' · starting collector will add its live stream'}`)}};
+$('wlRemove').onclick=async()=>{if(!SEL||!(S.watchlists?.[WL]||[]).includes(SEL))return toast('Select a stock in this watchlist first');if(await wlAction('remove',{symbol:SEL}))toast(`${SEL} removed from ${WL}`)};
+$('wlSymbol').onkeydown=e=>{if(e.key==='Enter')$('wlAdd').click()};
+let screenBusy=false,screenVersion=0,screenAbort=null,screenId='',screenMatches=[],screenExpression='',screenChart=null,criterionSeries=[],inlineScreenChart=null,inlineScreenRequest=0;
+function screenInput(){return JSON.stringify({text:$('screenText').value,tf:$('screenTf').value,scope:$('screenScope').value})}
+function clearInlineScreenChart(message='Click a matching stock to display its chart here.'){inlineScreenRequest++;if(inlineScreenChart){inlineScreenChart.remove();inlineScreenChart=null}$('inlineScreenTitle').textContent='Screener chart';$('inlineScreenRule').textContent=message;$('inlineScreenStatus').textContent=''}
+function clearScreenError(){$('screenStatus').classList.remove('dn');$('screenRule').classList.remove('dn');$('screenSkipped').classList.remove('dn')}
+['screenText','screenTf','screenScope'].forEach(id=>$(id).oninput=()=>{if(screenBusy)$('screenStop').click();screenVersion++;clearScreenError();clearInlineScreenChart();$('screenRows').innerHTML='';$('screenSkipped').textContent='';$('screenStatus').textContent='Filter changed · press Run';$('screenRule').textContent='Run will convert this filter and scan.'});
+async function screen(){if(screenBusy)return;screenBusy=true;clearScreenError();clearInlineScreenChart('Scanning new filter…');const input=screenInput(),version=++screenVersion,controller=new AbortController(),requestId=crypto.randomUUID();screenAbort=controller;screenId=requestId;$('screenStop').disabled=false;const send=async body=>{const response=await fetch('/api/screener',{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,body:JSON.stringify({...body,request_id:requestId})}),raw=await response.text();try{return JSON.parse(raw)}catch(e){const detail=raw.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,220);throw Error(`Server returned HTTP ${response.status}${detail?': '+detail:''}`)}};$('screenRun').disabled=true;$('screenRun').textContent='Running…';$('screenRows').innerHTML='';$('screenSkipped').textContent='';$('screenStatus').textContent='Understanding filter…';
+try{const parsed=await send({...JSON.parse(input),preview:true});if(version!==screenVersion)return;if(!parsed.ok)throw Error(parsed.error);$('screenRule').textContent=(parsed.source||'Rule converter')+'\n'+parsed.expression+'\n'+parsed.interpretation;$('screenStatus').textContent='Scanning completed local candles…';
+let cursor=0,scanned=0,skipped=[];screenMatches=[];screenExpression=parsed.expression;while(true){const r=await send({...JSON.parse(input),preview:false,expression:parsed.expression,cursor,limit:25});if(version!==screenVersion)return;if(!r.ok)throw Error(r.error);screenMatches.push(...r.rows);scanned+=r.scanned;skipped.push(...r.skipped);cursor=r.cursor;$('screenRows').innerHTML=screenMatches.map((x,i)=>`<tr onclick="openScreenChart(${i})" style="cursor:pointer"><td><b>${plain(x.symbol)}</b></td><td>${x.tf}</td><td>${plain(x.asof)}</td><td>${px(x.close)}</td><td><button onclick="event.stopPropagation();openScreenChart(${i})">Chart</button></td></tr>`).join('')||'<tr><td colspan=5>Scanning… no matches yet.</td></tr>';$('screenSkipped').textContent=skipped.slice(-50).map(x=>x.symbol+': '+x.reason).join('; ');$('screenSkipped').classList.toggle('dn',skipped.length>0);$('screenStatus').textContent=screenMatches.length+' matches · '+cursor+' / '+r.total+' checked · '+skipped.length+' unavailable';if(r.done)break}if(!screenMatches.length)$('screenRows').innerHTML='<tr><td colspan=5>No stocks match on their latest completed candle.</td></tr>';else clearInlineScreenChart();$('screenStatus').textContent=screenMatches.length+' matches / '+scanned+' evaluated · '+skipped.length+' unavailable'
+}catch(e){if(version===screenVersion){$('screenRule').textContent=e.message;$('screenRule').classList.add('dn');$('screenStatus').textContent='Could not run filter';$('screenStatus').classList.add('dn');clearInlineScreenChart('Filter failed. See the red error message.')}}finally{if(version===screenVersion){screenBusy=false;screenAbort=null;$('screenStop').disabled=true;$('screenRun').disabled=false;$('screenRun').textContent='Run'}}}
+$('screenRun').onclick=screen;
+$('screenStop').onclick=()=>{screenVersion++;screenAbort?.abort();post('/api/screener/cancel',{request_id:screenId}).catch(()=>{});screenBusy=false;screenAbort=null;clearScreenError();clearInlineScreenChart('Search stopped. Edit the filter and press Run.');$('screenStop').disabled=true;$('screenRun').disabled=false;$('screenRun').textContent='Run';$('screenStatus').textContent='Stopped · edit the filter and press Run'};
+async function openScreenChart(i){const row=screenMatches[i];if(!row)return;const request=++inlineScreenRequest,expression=screenExpression;
+  $('inlineScreenTitle').textContent=row.symbol+' · '+row.tf;
+  $('inlineScreenRule').textContent=expression+' · matched '+row.asof;
+  $('inlineScreenStatus').textContent='Loading candles…';
+  if(inlineScreenChart){inlineScreenChart.remove();inlineScreenChart=null}
+  try{if(!window.LightweightCharts)throw Error('Chart library unavailable');
+    const response=await fetch(`/api/bars?s=${encodeURIComponent(row.symbol)}&tf=${row.tf==='1d'?'1D':row.tf}`,{cache:'no-store'});
+    if(!response.ok)throw Error('HTTP '+response.status);const d=await response.json();if(request!==inlineScreenRequest)return;
+    if(!d.candles?.length)throw Error('No stored candles for this symbol and timeframe');
+    const chart=LightweightCharts.createChart($('inlineScreenChart'),{autoSize:true,layout:{background:{type:'solid',color:css('--panel')},textColor:css('--mute')},grid:{vertLines:{color:css('--line')},horzLines:{color:css('--line')}},rightPriceScale:{autoScale:true},timeScale:{timeVisible:row.tf!=='1d',secondsVisible:false}});inlineScreenChart=chart;
+    const candles=chart.addCandlestickSeries({upColor:css('--up'),downColor:css('--down'),borderVisible:false,wickUpColor:css('--up'),wickDownColor:css('--down')});candles.setData(d.candles.map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close})));
+    const seen=new Set(),colors=['#f5b942','#61afef','#c678dd','#56b6c2'];
+    for(const match of expression.matchAll(/\b(ema|sma)\(\s*close\s*,\s*(\d+)\s*\)/gi)){
+      const period=+match[2],label=match[1].toUpperCase()+period;if(seen.has(label)||period<1||period>2000)continue;seen.add(label);
+      let sum=0,ema=null;const values=[];d.candles.forEach((c,j)=>{sum+=c.close;if(j>=period)sum-=d.candles[j-period].close;if(j===period-1)ema=sum/period;else if(j>=period)ema=c.close*(2/(period+1))+ema*(1-2/(period+1));if(j>=period-1)values.push({time:c.time,value:match[1].toLowerCase()==='ema'?ema:sum/period})});
+      const line=chart.addLineSeries({title:label,color:colors[(seen.size-1)%colors.length],lineWidth:2,priceLineVisible:false});line.setData(values);
+    }
+    chart.timeScale().fitContent();$('inlineScreenStatus').textContent=d.candles.length+' candles · EMA/SMA lines use displayed history; other conditions are shown in the rule.';
+  }catch(e){if(request===inlineScreenRequest)$('inlineScreenStatus').textContent='Chart unavailable: '+e.message}}
+$('inlineScreenFit').onclick=()=>inlineScreenChart?.timeScale().fitContent();
+function drawCriteria(d){for(const series of criterionSeries){try{CH.removeSeries(series)}catch(e){}}criterionSeries=[];if(!screenChart||screenChart.symbol!==SEL||screenChart.tf!==(CTF==='1D'?'1d':CTF))return;
+const expressions=[...screenChart.expression.matchAll(/\b(ema|sma)\(\s*close\s*,\s*(\d+)\s*\)/gi)],unique=new Set(),colors=['#f5b942','#61afef','#c678dd','#56b6c2'];for(const match of expressions){const period=+match[2],label=match[1].toUpperCase()+period;if(unique.has(label)||period<1||period>2000)continue;unique.add(label);let sum=0,ema=null;const values=[];d.candles.forEach((c,i)=>{sum+=c.close;if(i>=period)sum-=d.candles[i-period].close;if(i===period-1)ema=sum/period;else if(i>=period)ema=c.close*(2/(period+1))+ema*(1-2/(period+1));if(i>=period-1)values.push({time:c.time,value:match[1].toLowerCase()==='ema'?ema:sum/period})});const line=CH.addLineSeries({title:label,color:colors[criterionSeries.length%colors.length],lineWidth:2,priceLineVisible:false});line.setData(values);criterionSeries.push(line)}
+$('screenChartRule').textContent='Screener: '+screenChart.expression+' · matched '+screenChart.asof+' · EMA/SMA lines use displayed candles. Other conditions are listed in the rule.'}
+
 async function resetSym(k){await post('/api/sync/reset',{symbol:k});toast(`Retry requested for ${k.replace(/-EQ$/,'')}`)}
+$('restartBtn').onclick=async()=>{toast('Restarting collector…');await post('/api/collector/stop');const r=await post('/api/collector/start');toast(r.ok?'Collector restart requested':r.error);refresh()};
+$('rescanBtn').onclick=async()=>{const r=await post('/api/analysis/refresh');toast(r.ok?'Local analysis refresh queued':r.error);refresh()};
 $('startBtn').onclick=async()=>{const r=await post('/api/collector/start');toast(r.ok?`Collector: ${r.collector}`:r.error)};
 $('stopBtn').onclick=async()=>{if(!confirm('Stop the Oracle collector?'))return;const r=await post('/api/collector/stop');toast(r.ok?`Collector: ${r.collector}`:r.error)};
 $('connect').onclick=async()=>{const c=$('code').value.trim();if(!c)return;$('loginMsg').textContent='Connecting…';const r=await post('/api/login',{code:c});$('code').value='';$('loginMsg').innerHTML=r.ok?'<span class=up>Connected</span>':`<span class=dn>${r.error||'failed'}</span>`;refresh()};
@@ -479,7 +588,8 @@ document.addEventListener('keydown',e=>{const inInput=['INPUT','SELECT','TEXTARE
   else if((e.key==='e'||e.key==='E')&&SEL){const g=(S?.groups||[]).filter(g=>g.symbol===SEL).sort((a,b)=>b.bar.localeCompare(a.bar))[0];if(g)explainSym(SEL,g.key)}});
 setInterval(()=>{const c=$('clock');if(!c)return;const a=lastData?Math.round((Date.now()-lastData)/1000):0;c.innerHTML=a>30?`<span class=dn>Page not updating · ${a}s</span>`:new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata'})+' IST'},1000);
 setInterval(()=>document.querySelectorAll('small.ago').forEach(e=>{e.textContent=e.textContent.replace(/· [^·]*$/,`· ${ago(e.dataset.iso)}`)}),30000);
-async function refresh(){try{render(await (await fetch('/api/state')).json());if(!SEL&&S){const g=S.groups.find(x=>x.setup_state==='OPEN');select(g?g.symbol:'NIFTY')}}catch(e){}}
+let refreshBusy=false,refreshAgain=false;
+async function refresh(){if(refreshBusy){refreshAgain=true;return}refreshBusy=true;try{const response=await fetch('/api/state');if(!response.ok)throw Error(`HTTP ${response.status}`);render(await response.json());if(!SEL&&S){const g=S.groups.find(x=>x.setup_state==='OPEN');select(g?g.symbol:'NIFTY')}}catch(e){const bar=$('loadBar');bar.classList.remove('done');bar.querySelector('b').textContent='Dashboard connection failed';$('loadText').classList.add('dn');$('loadText').textContent=e.message||String(e)}finally{refreshBusy=false;if(refreshAgain){refreshAgain=false;soon()}}}
 let pend=null;function soon(){if(!pend)pend=setTimeout(()=>{pend=null;refresh()},400)}
 function sse(){const es=new EventSource('/events');es.onmessage=e=>{soon();try{if(JSON.parse(e.data).type==='behaviour')behav()}catch(x){}};es.onerror=()=>{es.close();setTimeout(sse,3000)}}
 fetch('/api/role').then(r=>r.json()).then(r=>{ROLE=r.role;if(r.role!=='owner')document.body.classList.add('viewer')}).catch(()=>{});

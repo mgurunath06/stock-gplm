@@ -35,8 +35,8 @@ def local_count(roots: list[Path], sym: str) -> int:
     return len(have)
 
 
-def run_once(sync_roots: tuple[Path, list[Path]], watch: set[str], staging: Path) -> None:
-    daily_root, minute_roots = sync_roots
+def run_once(sync_roots: tuple[Path, list[Path], list[Path]], watch: set[str], staging: Path) -> None:
+    daily_root, minute_roots, coverage_roots = sync_roots
     r = subprocess.run(SSH + ["cat ~/gplm-live/universe_progress.json 2>/dev/null"], capture_output=True, timeout=60)
     try:
         prog = json.loads(r.stdout.decode() or "{}")
@@ -45,11 +45,11 @@ def run_once(sync_roots: tuple[Path, list[Path]], watch: set[str], staging: Path
         return
     # pull every stock (watchlist too: the live lab only syncs its last 60 sessions) where Oracle has more days
     remote = prog.get("have") or {}
-    todo = [s for s, n in remote.items() if n and local_count(minute_roots, s) < n]
+    todo = [s for s, n in remote.items() if n and local_count([*minute_roots, *coverage_roots], s) < n]
     log(f"oracle complete {len(prog.get('complete', []))}, current {prog.get('current')}, to pull {len(todo)}")
     for i in range(0, len(todo), 5):
         batch = todo[i:i + 5]
-        cs = CloudSync(batch, daily_root, minute_roots, staging)
+        cs = CloudSync(batch, daily_root, minute_roots, staging, minute_coverage_roots=coverage_roots)
         rels = [x for x in cs.discover() if x.startswith("minute/") and not cs._have(x)]
         got = 0
         for j in range(0, len(rels), 300):
@@ -65,7 +65,8 @@ def main() -> None:
     st = load_settings(REPO / "config" / "app" / "gplm.windows.json")
     wl = (REPO / "deploy" / "oracle" / "live" / "watchlist.txt").read_text().splitlines()
     watch = {s + "-EQ" for ln in wl for s in ln.split("#", 1)[0].split()}
-    roots = (Path(st.daily_root), [Path(r) for r in st.minute_roots])
+    roots = (Path(st.daily_root), [Path(r) for r in st.minute_roots],
+             [Path(r) for r in st.minute_derived_roots])
     while True:
         try:
             run_once(roots, watch, REPO / "var" / "live-lab" / "_staging-universe")

@@ -1,0 +1,48 @@
+{
+  "_doc": "Hierarchical pooled profitability model. Heavy walk-forward training is owner-run; agent tests use synthetic fixtures only.",
+  "datasets": [
+    {"timeframe_minutes": 15, "path": "state/reports/tuning/owner-discover-15m-pool2335"}
+  ],
+  "sectors": "data/reference/nifty-constituents/ind_niftytotalmarket_list.csv",
+  "nifty100": "data/reference/nifty-constituents/ind_nifty100list.csv",
+  "horizon_bars": 26,
+  "windows": [
+    {"start": "2026-08-14", "end": "2026-09-01"},
+    {"start": "2026-09-01", "end": "2026-10-01"},
+    {"start": "2026-10-01", "end": "2026-11-01"},
+    {"start": "2026-11-01", "end": "2026-12-01"}
+  ],
+  "backend": "xgboost-cuda",
+  "embargo_bars": 26,
+  "calibration_fraction": 0.20,
+  "min_fit_rows": 100,
+  "min_calibration_rows": 40,
+  "min_train_plan": 200,
+  "max_feature_missing": 0.40,
+  "shrinkage_strength": 40.0,
+  "fallback_minimums": {
+    "STOCK_TIMEFRAME": 60,
+    "SECTOR_TIMEFRAME": 100,
+    "STOCK_NEAR_TIMEFRAME": 60
+  },
+  "min_expected_r": 0.05,
+  "min_positive_probability": 0.52,
+  "require_positive_lower_bound": false,
+  "uncertainty_alpha": 0.10,
+  "confidence_high_n": 150,
+  "confidence_medium_n": 60,
+  "tree": {
+    "n_estimators": 250,
+    "learning_rate": 0.04,
+    "max_leaves": 31,
+    "l2": 1.0,
+    "seed": 17
+  },
+  "acceptance": {
+    "min_profit_factor": 1.20,
+    "min_filled": 200,
+    "min_positive_windows": 3,
+    "max_stock_share": 0.20,
+    "max_sector_share": 0.35
+  }
+}

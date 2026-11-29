@@ -19,6 +19,9 @@ m54 = ["numpy>=2,<3", "pandas>=2.2,<3", "scipy>=1.11,<2"]
 # GPLM research application (M5.5); GPU acceleration additionally needs a CUDA build of torch (see windows/install.ps1).
 app = ["numpy>=2,<3", "pandas>=2.2,<3", "scipy>=1.11,<2", "scikit-learn>=1.5,<2"]
 gpu = ["torch>=2.7"]
+# Hierarchical tabular research. XGBoost 3.4 Windows wheels use CUDA 13.3;
+# keep this optional so ingestion and CPU-only research remain minimal.
+boosted = ["xgboost>=3.4,<3.5"]
 
 [project.scripts]
 stock-gplm = "stock_gplm.cli:main"

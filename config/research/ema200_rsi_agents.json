@@ -1,0 +1,74 @@
+{
+  "contract": "stock-gplm.ema200-rsi-multi-agent.v1",
+  "_doc": "Bounded iterative search. Identifier proposes; attribution measures marginal effects; critic rejects fragile results; validator reads the post-2026-08-13 final test once after convergence.",
+  "universe": "deploy/oracle/live/universe.txt",
+  "timeframes": ["1m", "3m", "5m", "15m", "30m", "60m", "4h", "1d", "1w", "1mo"],
+  "data_configs": {
+    "intraday": "config/app/gplm.windows.json",
+    "daily": "config/app/gplm.windows.longdaily.json"
+  },
+  "windows": {
+    "intraday": {
+      "start": "2026-01-01",
+      "validation_start": "2026-06-01",
+      "final_test_start": "2026-08-14",
+      "final_test_end": "2100-01-01"
+    },
+    "daily": {
+      "start": "2010-01-01",
+      "validation_start": "2025-01-01",
+      "final_test_start": "2026-08-14",
+      "final_test_end": "2100-01-01"
+    }
+  },
+  "liquidity": {
+    "turnover": 150000000,
+    "min_price": 50
+  },
+  "grid": {
+    "mode": ["live", "confirmed"],
+    "rsi_period": [2, 3, 5, 9, 14, 21],
+    "pivot_strength": [1, 2, 3, 5],
+    "price_tolerance": [0.0, 0.001, 0.003, 0.006],
+    "rsi_delta": [0.0, 2.0, 5.0, 10.0],
+    "touch_tolerance": [0.0005, 0.001, 0.0025, 0.005],
+    "reclaim": [false, true],
+    "ema_slope_bars": [0, 5, 20],
+    "confirmation": ["rsi_rising", "green_close", "break_previous_high"],
+    "stop_atr": [0.75, 1.0, 1.5, 2.0],
+    "target_atr": [1.0, 1.5, 2.0, 3.0, 4.0],
+    "max_hold_bars": [3, 6, 12, 24]
+  },
+  "search": {
+    "exploration_stocks": 240,
+    "full_universe_finalists": 6,
+    "initial_candidates": 48,
+    "batch_candidates": 32,
+    "evaluation_batch": 12,
+    "stock_chunk_size": 80,
+    "parent_candidates": 8,
+    "max_iterations": 4,
+    "max_evaluations": 144,
+    "patience": 2,
+    "min_improvement": 0.00005
+  },
+  "local_llm": {
+    "enabled": true,
+    "provider": "ollama",
+    "model": "qwen3.6:35b-a3b",
+    "max_suggestions": 8,
+    "max_tokens": 2000,
+    "temperature": 0.25
+  },
+  "gates": {
+    "alpha": 0.05,
+    "min_train_trades": 100,
+    "min_validation_trades": 60,
+    "min_test_trades": 30,
+    "min_stocks": 10,
+    "min_profit_factor": 1.15,
+    "min_lcb": 0.0,
+    "min_positive_months": 0.6,
+    "max_stock_share": 0.2
+  }
+}

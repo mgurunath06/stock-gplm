@@ -1,0 +1,19 @@
+{
+  "contract": "stock-gplm.ema-profit-agent.v1",
+  "_doc": "Mandatory bullish EMA13 x EMA20 crossover; Nifty 100 target; pooled hierarchical GPU models; local/cloud models only propose bounded feature subsets before evaluation.",
+  "base_config": "config/research/cross_profit_model.json",
+  "max_experiments": 7,
+  "proposals_per_provider": 2,
+  "max_proposal_tokens": 2200,
+  "acceptance": {"min_filled": 200, "min_positive_windows": 3},
+  "local": {
+    "providers": ["ollama"],
+    "model": "qwen3.6:35b-a3b",
+    "temperature": 0.45
+  },
+  "cloud": {
+    "providers": ["mwapi", "startupapi"],
+    "model": "claude-sonnet-5-5",
+    "temperature": 0.35
+  }
+}

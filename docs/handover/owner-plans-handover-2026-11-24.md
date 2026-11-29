@@ -80,3 +80,70 @@ Note: the walk-forward is pooled over every stock in the run (RELIANCE-only run 
 * Longs only (shorts: mirror + 15:15 square-off, not built). Each cross scored independently (overlaps possible).
 * Trail-after-EMA200 as a separate decision (owner item) not built yet - next step after the first report.
 * If the 5m load fails the run still works; ambiguous candles are then stop-first and flagged.
+
+## Session 11b (2026-11-24): owner_discover - condition discovery for the EMA13xEMA20 long cross (COMPLETE)
+Owner brief: per cross, MOVE labels (MFE/MAE ATR & %, time to MFE, favourable-before-adverse, reachable from next
+open, buckets FAIL/SMALL/BIG defined in config) kept separate from TRADE outcomes (owner_plans simulator, 16 plans:
+NEXT_OPEN/RETEST13 x SWING/PBLOW x T2R/T200/PT200/TRAIL_CLOSE). Feature catalogue (RSI3/14, rvol + same-time-of-day
+rvol, MACD, ADX/DI, volume profile POC/VA, VWAP, BB, stoch, gap, daily + closed-60m context, EMA structure, owner_plans
+price-action features). Bounded beam search (singles -> pairs -> triples, thresholds = TRAINING quantiles, min support,
+rules-tried counter; numpy CPU default, torch CUDA optional). Monthly walk-forward: discover on labels KNOWN before the
+cutoff, freeze rule + plan, score next month. Survival: OOS t vs Bonferroni over signatures, positive windows,
+best-stock / best-month removal, vs same plan on all crosses, vs random comparable trades, vs skip. Report incl.
+drop-one-condition ablation and IST example trades; RELIANCE section separate.
+Files: src/stock_gplm/app/owner_discover.py, config/research/owner_discover.json, tests/test_owner_discover.py.
+
+Implemented: causal feature/move extraction, plan-specific replays through `owner_plans`, resumable per-stock NPZ
+checkpoints, bounded single/pair/triple search, optional CUDA matrix scoring with CPU fallback, monthly walk-forward
+freezing, Bonferroni/random/fixed-plan/skip-all/stability checks, drop-one ablation, RELIANCE-only section, IST examples,
+and `REPORT.md` / `rules.csv` / `oos_trades.csv` / `windows/*.json`. No research result or profitability is claimed;
+the owner must run the data job.
+
+Targeted validation only (2026-11-24): `py_compile`, Ruff, diff check, and 12 deterministic tests passed
+(`tests/test_owner_discover.py` + `tests/test_owner_plans.py`). The tests cover next-open move labels, conservative
+same-candle ordering, label/outcome close-time admission, threshold/plan search, and a six-month synthetic
+walk-forward without duplicate structural rules.
+
+Owner commands:
+```powershell
+cd H:\Guru\Learning\StockGLPM\app; $env:PYTHONPATH="src"; $py="E:\Guru\Learning\Alekhya\venv\Scripts\python.exe"; & $py -m stock_gplm.app.owner_discover --symbol RELIANCE
+# Full configured universe (one command; RELIANCE is included and reported separately):
+cd H:\Guru\Learning\StockGLPM\app; $env:PYTHONPATH="src"; $py="E:\Guru\Learning\Alekhya\venv\Scripts\python.exe"; & $py -m stock_gplm.app.owner_discover --symbol RELIANCE --stocks all --workers 20 --device cuda
+```
+CPU is the default; omit `--device cuda` if desired. CUDA falls back to CPU if PyTorch CUDA is unavailable and the
+progress log records the device actually used. Results are under `reports/tuning/owner-discover-15m-RELIANCE/` for
+the check and `reports/tuning/owner-discover-15m-pool<N>/` for the universe. Reruns reuse `stocks/<SYM>.npz`; use
+`--fresh` only when the extraction inputs/configuration changed.
+
+## Session 11c (2026-11-24): CUDA model + first full-universe result review
+
+The owner's first `--stocks all --device cuda` run finished: 2,378 requested symbols, 2,377 checkpoints, 1,254
+symbols with crosses, 81,146 crosses, 79 features, 16 plans, seven monthly OOS windows and 67,686 searched rules.
+CUDA rule scoring ran after extraction. No executable rule survived; every recurring trade-rule structure (2-4 OOS
+windows) had negative pooled expectancy. RELIANCE had 139 crosses (78 FAIL / 23 SMALL / 38 BIG), and every fixed plan
+was negative; the least-negative was NEXT_OPEN|SWING|PT200 at -2.00R total on 19 trades.
+
+The first report is diagnostic, not decision-ready. It exposed three correctness/coverage problems:
+* ETF-like instruments entered the supposed cash-equity universe (`LIQUIDIETF` produced a -910R outlier).
+* Corporate-action/price discontinuities entered labels (for example VEDL's demerger step around 750 -> 289).
+* Tick-sized stops made costs and gaps hundreds of R; the top positive rule had only two OOS trades in one month.
+  The two move rules labelled stable had only 23 and 19 OOS crosses, so the stability label was too permissive.
+One symbol, BBTCL, failed because exactly 200 candles did not leave a post-EMA200-warm-up row.
+
+Corrections implemented:
+* Versioned ETF heuristic applied before extraction (43 of the current 2,378 symbols excluded).
+* >20% close discontinuities quarantine 200 feature candles and invalidate any move/trade outcome spanning them.
+* Filled plans with initial risk below 3x estimated round-trip costs are excluded as non-executable.
+* Move stability now also requires the configured minimum OOS sample; BBTCL short history returns `no data` cleanly.
+* Extraction checkpoints carry a hash of extraction-affecting configuration. Old checkpoints are intentionally stale
+  once; future search/model/report tuning reuses them without recomputing candles.
+* A real shallow multi-task PyTorch network is trained from scratch at every cutoff: one BIG-move head plus 16 net-R
+  plan heads. With `--device cuda`, AdamW epochs run on the RTX 5070 and CUDA unavailability fails loudly. Each frozen
+  next-month decision goes to `model_oos.csv`; readable beam rules remain separate. Targeted CUDA smoke tests executed
+  on the RTX 5070, including a four-window synthetic walk-forward.
+
+Rerun the same full command. Because extraction quality changed, this first corrected run rebuilds the checkpoints
+(about eight minutes in the observed run); subsequent reruns reuse them automatically:
+```powershell
+cd H:\Guru\Learning\StockGLPM\app; $env:PYTHONPATH="src"; $py="E:\Guru\Learning\Alekhya\venv\Scripts\python.exe"; & $py -m stock_gplm.app.owner_discover --symbol RELIANCE --stocks all --workers 20 --device cuda
+```

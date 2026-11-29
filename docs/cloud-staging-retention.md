@@ -22,6 +22,12 @@ and keeps receipts as logical coverage for its downloader. Partial deletion
 after interruption is resumable. Conflicting or corrupt files remain on cloud.
 No raw file is overwritten. Live stream files are outside this policy.
 
+A complete stream-derived session in `data.minute_derived_roots` is valid analytical coverage and
+is not downloaded again by the PC workers. It is not represented as provider raw data. If an
+identical staged triplet exists on Oracle it may follow the normal hash/receipt deletion path;
+otherwise the cloud publication is retained because the PC does not possess its exact bytes.
+Incomplete or conflicting live coverage never suppresses the historical fallback.
+
 The cloud filler retries each missing `(symbol, session)` independently with
 backoff. A failure never blocks later sessions for that stock. After five
 failed attempts the exact item is recorded as `UNAVAILABLE`, including the

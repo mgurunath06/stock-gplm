@@ -1,0 +1,192 @@
+{
+ "contract": "stock-gplm.cross-lab.v1",
+ "_doc": "Cross lab (owner 2026-11-25): when is an EMA fast x slow cross worth taking? Used by stock_gplm.app.cross_lab. Paths are relative to the app folder. docs/cross-lab.md explains every field.",
+ "data_roots": [
+  "../data/raw/shoonya/NSE/minute",
+  "../data/raw/shoonya-minute/NSE"
+ ],
+ "cache_root": "../state/cross_lab/cache",
+ "out_root": "../state/reports/cross_lab",
+ "universes": {
+  "nifty100": "../data/reference/nifty-constituents/ind_nifty100list.csv",
+  "total": "../data/reference/nifty-constituents/ind_niftytotalmarket_list.csv"
+ },
+ "timeframes": [
+  "15m"
+ ],
+ "cutoff": "2026-08-13",
+ "min_minutes": 20000,
+ "crosses": [
+  [
+   13,
+   20
+  ]
+ ],
+ "sides": [
+  "long",
+  "short"
+ ],
+ "long_overnight": true,
+ "session": {
+  "short_last_entry": "14:45",
+  "squareoff": "15:15"
+ },
+ "costs": {
+  "from": "config/app/gplm.json",
+  "intraday_bps": 19.6,
+  "delivery_bps": 39.3
+ },
+ "_exits_doc": "stop: swing = extreme of the last opposite run of the EMAs (owner rule) or atrX = X ATR from entry. exit: owner = target EMA200 if the signal closes on the wrong side of it, else close beyond EMA20; opp_cross = reverse cross; rr = target rr x risk; trail = ATR trailing stop (trail x ATR). max_bars optional.",
+ "_owner2_doc": "Owner 2026-11-25: near cross -> next open; far (> near_atr ATR from EMA13) -> wait for a candle that dips to EMA13 and closes back above it (shorts mirror), buy next open; target EMA200 only if it lies ahead by >= e200_atr ATR, else exit on a close beyond EMA20. Lists = learned on dev (report 2b).",
+ "exits": {
+  "owner2": {
+   "stop": "swing",
+   "exit": "owner",
+   "entry": "pullback",
+   "near_atr": [
+    0.5,
+    0.75,
+    1.0
+   ],
+   "target200": "distance",
+   "e200_atr": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "max_wait": 400
+  },
+  "owner": {
+   "stop": "swing",
+   "exit": "owner"
+  },
+  "atr_trail": {
+   "stop": "atr1.5",
+   "exit": "trail",
+   "trail": 2.0
+  },
+  "swing_rr2": {
+   "stop": "swing",
+   "exit": "rr",
+   "rr": 2.0
+  },
+  "atr_rr2": {
+   "stop": "atr1.0",
+   "exit": "rr",
+   "rr": 2.0
+  },
+  "opp_cross": {
+   "stop": "swing",
+   "exit": "opp_cross"
+  }
+ },
+ "move_label": {
+  "up_atr": 2.0,
+  "down_atr": 1.0,
+  "horizon_bars": 26
+ },
+ "features": [
+  "rsi3",
+  "rsi14",
+  "rsi14_slope",
+  "adx",
+  "di_diff",
+  "adx_slope",
+  "macd_hist_atr",
+  "macd_atr",
+  "spread_atr",
+  "e20_slope_atr",
+  "e50_slope_atr",
+  "e200_slope_atr",
+  "dist_e13_atr",
+  "dist_e50_atr",
+  "dist_e200_atr",
+  "vol_ratio",
+  "body_pct",
+  "range_atr",
+  "bb_width",
+  "bbw_rank",
+  "crosses_20",
+  "bars_since_prev_cross",
+  "chop",
+  "minute_of_day",
+  "dist_vwap_atr",
+  "day_chg_pct",
+  "gap_pct",
+  "daily_trend",
+  "htf_trend",
+  "ret_8",
+  "ret_26",
+  "atr_pct",
+  "risk_pct",
+  "d_close_e20",
+  "d_close_e50",
+  "d_close_e200",
+  "d_e20_e50",
+  "d_e50_e200",
+  "d_e20_rising",
+  "d_e13_e20",
+  "d_ret20",
+  "d_di_adx20",
+  "d_close_e50_e200",
+  "d_close_e20_rising"
+ ],
+ "search": {
+  "quantiles": [
+   0.33,
+   0.5,
+   0.67
+  ],
+  "lcb_z": 1.0,
+  "min_dev_trades_stock": 20,
+  "min_dev_trades_pooled": 300,
+  "permutations_stock": 200,
+  "permutations_pooled": 100,
+  "top_k_report": 10,
+  "report_rows": 400
+ },
+ "acceptance": {
+  "stock": {
+   "min_test_trades": 12,
+   "min_test_avg_r": 0.05,
+   "min_test_pf": 1.2,
+   "max_perm_p": 0.1
+  },
+  "pooled": {
+   "min_test_trades": 150,
+   "min_test_avg_r": 0.03,
+   "min_test_pf": 1.1,
+   "max_perm_p": 0.05
+  }
+ },
+ "recency_decay": 100,
+ "llm": {
+  "providers_file": "config/research/providers.json",
+  "exit_plans": [
+   "owner",
+   "atr_trail",
+   "owner2[near_atr=0.75,e200_atr=2]"
+  ],
+  "rules_per_call": 8,
+  "max_cloud_usd": 2.0,
+  "local": {
+   "providers": [
+    "ollama"
+   ],
+   "model": "qwen3.6:35b-a3b",
+   "temperature": 0.4
+  },
+  "cloud": {
+   "providers": [
+    "mwapi",
+    "startupapi"
+   ],
+   "model": "claude-sonnet-5-5",
+   "temperature": 0.3
+  }
+ },
+ "daily_root": "../data/raw/shoonya/NSE",
+ "corporate_actions_root": "../data/reference/corporate-actions",
+ "_daily_doc": "Daily trend states (+1 bullish / -1 bearish / 0) from the previous daily close, flipped for shorts so +1 = daily trend with the trade. The scan learns which one (if any) helps: conditions like d_close_e50 == 1."
+}

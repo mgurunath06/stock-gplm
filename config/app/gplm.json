@@ -14,6 +14,9 @@
       "../../../stock-gplm/data/raw/shoonya/NSE/minute",
       "../../../stock-gplm/data/raw/shoonya-minute/NSE"
     ],
+    "minute_derived_roots": [
+      "../../../stock-gplm/data/derived/live-stream-minute/NSE"
+    ],
     "real_raw_tree": "../../../stock-gplm/data/raw",
     "session_first_bar": "09:15",
     "session_last_bar": "15:29",

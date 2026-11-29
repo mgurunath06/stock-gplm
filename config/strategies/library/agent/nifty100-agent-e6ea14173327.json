@@ -1,0 +1,79 @@
+{
+  "contract": "stock-gplm.strategy-bundle.v1",
+  "source": "Generic Nifty 100 strategy agent run e6ea14173327 completed 2026-11-24. Development candidates only; future paper trading is required.",
+  "defaults": {
+    "contract": "stock-gplm.strategy-def.v1",
+    "origin": "AI_GENERATED",
+    "direction": "long",
+    "enabled": true,
+    "applicability": {"symbols": "*", "timeframes": ["1d"]},
+    "requires": ["OHLCV"],
+    "assumptions": ["Development candidate selected after tuning; not approved for live trading."],
+    "fidelity": "APPROXIMATION"
+  },
+  "strategies": [
+    {
+      "id": "O2-020-ATR-T1",
+      "name": "9 gt 20 at 45 deg - agent tuned",
+      "description": "Owner EMA9/EMA20 ATR-slope entry plus price at least 7.37% above EMA20.",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and (ema(close, 9) > ema(close, 20) and ema(close, 9) - ema(close, 9)[3] >= 0.75 * atr(14)) and (close / ema(close, 20) - 1 >= 0.0737)",
+      "exit": {"max_hold_bars": 25, "swing_stop": {"buffer": 0.002, "lookback": 20, "rr": 2.0}},
+      "tags": ["agent:e6ea14173327", "tuned", "tuned-from:O2-020-ATR", "bucket:B", "execution:cash-long"],
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "B profitable", "trades": 195, "win": 0.4462, "win_weighted": 0.445, "profit_factor": 1.3871, "profit_factor_weighted": 1.3381, "avg": 0.0243, "avg_weighted": 0.0207, "months_positive": 14, "months": 23}
+    },
+    {
+      "id": "GN-NoCeiling52wHigh-T1",
+      "name": "GeminiNeon No-Ceiling - agent tuned",
+      "description": "Owner 52-week-high breakout plus RSI14 and directional-movement strength filters.",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and (close > highest(close, 250)[1] and volume >= 1.5 * sma(volume, 20)) and (rsi(close, 14) >= 74.3 and (plus_di(14) - minus_di(14)) >= 25.8)",
+      "exit": {"max_hold_bars": 25, "swing_stop": {"buffer": 0.002, "lookback": 20, "rr": 0.5}},
+      "tags": ["agent:e6ea14173327", "tuned", "tuned-from:GN-NoCeiling52wHigh", "bucket:A", "execution:cash-long"],
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "A high win", "trades": 84, "win": 0.7381, "win_weighted": 0.7308, "profit_factor": 1.4876, "profit_factor_weighted": 1.4728, "avg": 0.0136, "avg_weighted": 0.0132, "months_positive": 13, "months": 20}
+    },
+    {
+      "id": "O2-036-T1",
+      "name": "GM Longterm Investment - agent tuned",
+      "description": "Owner monthly RSI3 oversold recovery plus a high-volatility filter.",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and (htf(rsi(close, 3), \"1mo\") < 20 and close[1] > close[2] and close > close[1]) and (atr(14) / close >= 0.0389)",
+      "exit": {"max_hold_bars": 25, "swing_stop": {"buffer": 0.002, "lookback": 20, "rr": 2.0}},
+      "tags": ["agent:e6ea14173327", "tuned", "tuned-from:O2-036", "bucket:B", "execution:cash-long"],
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "B profitable", "trades": 47, "win": 0.5957, "win_weighted": 0.5956, "profit_factor": 2.3442, "profit_factor_weighted": 2.3551, "avg": 0.0553, "avg_weighted": 0.0555, "months_positive": 7, "months": 10}
+    },
+    {
+      "id": "O2-060-T1",
+      "name": "EMA10/20/30 ADX - agent tuned exit",
+      "description": "Owner EMA10 cross above EMA20 and EMA30 with ADX8 above 20; tuned to a 3R swing target and 30-bar hold.",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and (cross_above(ema(close, 10), ema(close, 20)) and cross_above(ema(close, 10), ema(close, 30)) and adx(8) > 20)",
+      "exit": {"max_hold_bars": 30, "swing_stop": {"buffer": 0.002, "lookback": 20, "rr": 3.0}},
+      "tags": ["agent:e6ea14173327", "tuned", "tuned-from:O2-060", "bucket:B", "execution:cash-long"],
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "B profitable", "trades": 128, "win": 0.3906, "win_weighted": 0.3906, "profit_factor": 1.4443, "profit_factor_weighted": 1.4026, "avg": 0.0225, "avg_weighted": 0.0202, "months_positive": 14, "months": 23}
+    },
+    {
+      "id": "O2-003-T1",
+      "name": "GMAnalysis MACD RSI3 - agent tuned",
+      "description": "Owner MACD-below-zero and RSI3 entry plus a high-volatility filter and 2.5R swing target.",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and ((cross_above(macd(close), macd_signal(close)) or macd_hist(close) >= 0) and (macd(close) <= 0 or macd_signal(close) <= 0) and rsi(close, 3) >= 80) and (atr(14) / close >= 0.0382)",
+      "exit": {"max_hold_bars": 25, "swing_stop": {"buffer": 0.002, "lookback": 20, "rr": 2.5}},
+      "tags": ["agent:e6ea14173327", "tuned", "tuned-from:O2-003", "bucket:B", "execution:cash-long"],
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "B profitable", "trades": 65, "win": 0.4923, "win_weighted": 0.4918, "profit_factor": 2.2602, "profit_factor_weighted": 2.2545, "avg": 0.0806, "avg_weighted": 0.0799, "months_positive": 10, "months": 12}
+    },
+    {
+      "id": "O2-032-T1",
+      "name": "SS Portfolio Entry - agent tuned",
+      "description": "Owner below-EMA200 recovery plus a high-volatility filter and 0.75R swing target.",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and (close < ema(close, 200) and close > close[1] and close > close[2] and close > ema(close, 13) and rsi(close, 300) >= 49 and volume > sma(volume, 20)) and (atr(14) / close >= 0.0383)",
+      "exit": {"max_hold_bars": 60, "swing_stop": {"buffer": 0.002, "lookback": 20, "rr": 0.75}},
+      "tags": ["agent:e6ea14173327", "tuned", "tuned-from:O2-032", "bucket:A", "execution:cash-long"],
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "A high win", "trades": 46, "win": 0.7391, "win_weighted": 0.739, "profit_factor": 2.205, "profit_factor_weighted": 2.2196, "avg": 0.0311, "avg_weighted": 0.0313, "months_positive": 8, "months": 10}
+    },
+    {
+      "id": "DISC-1d-TrendStrengthBreakout-2-X0.75-none",
+      "name": "Trend Strength Breakout - agent discovered",
+      "description": "Strong 20-day trend fit, high volatility and a close in the top 15.3% of its 20-day range. Balanced 0.75R exit variant retained once.",
+      "entry": "median(volume * close, 20)[1] >= 150000000 and close[1] >= 50 and r2(close, 20) > 0.561 and atr(14) / close > 0.0369 and (close - lowest(low, 20)) / (highest(high, 20) - lowest(low, 20)) > 0.847",
+      "exit": {"max_hold_bars": 20, "swing_stop": {"buffer": 0.002, "lookback": 10, "rr": 0.75}},
+      "tags": ["agent:e6ea14173327", "discovered", "bucket:A", "execution:cash-long"],
+      "evidence": {"scope": "NIFTY100_CONFIRM_2025_ONWARD", "bucket": "A high win", "trades": 43, "win": 0.7674, "win_weighted": 0.7651, "profit_factor": 3.5273, "profit_factor_weighted": 3.5147, "avg": 0.055, "avg_weighted": 0.0545, "months_positive": 9, "months": 10, "ideas_tried": 295}
+    }
+  ]
+}
