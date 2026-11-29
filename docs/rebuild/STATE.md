@@ -20,11 +20,12 @@
 | --- | --- | --- | --- | --- |
 | S01 | 2026-11-29 | 5c88ca9 | Documentation complete: 12 corrections applied; PLAN/SESSIONS moved; 58 cards created | Pass after 2 fixes (status line placement; "Alerts" state renamed "Active") |
 | S02 | 2026-11-29 | 61b5fe6 | SPECS frozen: 14 named specifications and every later card reference recorded | Pass after 1 fix (shorts, roll-out order, processes and transports added) |
-| S03 | 2026-11-29 | this commit | CI workflow; golden-small fixture (RELIANCE, HDFCBANK; 23, 25, 26 Nov; 375 bars each); 1 test passes | Pass (no fixes) |
+| S03 | 2026-11-29 | dedad15 | CI workflow; golden-small fixture (RELIANCE, HDFCBANK; 23, 25, 26 Nov; 375 bars each); 1 test passes | Pass (no fixes) |
+| S04 | 2026-11-29 | this commit | Deterministic in-memory 80-session, 3-stock long fixture with planted-event manifest; 3 tests pass in ~2 s | Pass after 1 fix (look-ahead leak in higher-timeframe EMA; faked warm-up mask removed) |
 
 ## Next session
 
-S04 â€” Configuration schemas.
+S05 — One strategy state machine
 
 ## Open issues
 
