@@ -27,11 +27,17 @@ process holds the writer lock.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+import secrets
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Protocol, Sequence
+from urllib import error as urlerror
+from urllib import request as urlrequest
 
 from . import CLASSIFICATION, __version__
 
@@ -795,7 +801,7 @@ def cmd_ai(args: argparse.Namespace) -> int:
     return _run(args, "ai", work)
 
 
-def cmd_status(args: argparse.Namespace) -> int:
+def cmd_app_status(args: argparse.Namespace) -> int:
     from .settings import load
 
     s = load(args.config, args.home)
@@ -811,6 +817,262 @@ def cmd_status(args: argparse.Namespace) -> int:
         db.close()
     _p(json.dumps(out, indent=2, default=str))
     return 0
+
+
+class SupervisorUnavailable(RuntimeError):
+    """The local supervisor control endpoint could not be reached."""
+
+
+class SupervisorClientLike(Protocol):
+    def start(self, process: str | None = None) -> Mapping[str, Mapping[str, object]]: ...
+
+    def stop(self, process: str | None = None) -> Mapping[str, Mapping[str, object]]: ...
+
+    def restart(self, process: str) -> Mapping[str, Mapping[str, object]]: ...
+
+    def status(self) -> Mapping[str, Mapping[str, object]]: ...
+
+
+def _control_home() -> Path:
+    appdata = os.environ.get("APPDATA")
+    return (Path(appdata) if appdata else Path.home() / "AppData" / "Roaming") / "stock-gplm"
+
+
+def _control_file() -> Path:
+    return _control_home() / "supervisor-control.json"
+
+
+class SupervisorClient:
+    """Small localhost-only HTTP client for the foreground supervisor."""
+
+    def __init__(self, endpoint_file: Path | None = None, *, timeout: float = 2.0) -> None:
+        self._endpoint_file = endpoint_file or _control_file()
+        self._timeout = timeout
+
+    def start(self, process: str | None = None) -> Mapping[str, Mapping[str, object]]:
+        return self._request("POST", "/start", process)
+
+    def stop(self, process: str | None = None) -> Mapping[str, Mapping[str, object]]:
+        return self._request("POST", "/stop", process)
+
+    def restart(self, process: str) -> Mapping[str, Mapping[str, object]]:
+        return self._request("POST", "/restart", process)
+
+    def status(self) -> Mapping[str, Mapping[str, object]]:
+        return self._request("GET", "/status")
+
+    def _request(
+        self, method: str, path: str, process: str | None = None
+    ) -> Mapping[str, Mapping[str, object]]:
+        try:
+            endpoint = json.loads(self._endpoint_file.read_text(encoding="utf-8"))
+            port = int(endpoint["port"])
+            token = str(endpoint["token"])
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            raise SupervisorUnavailable("control file is missing or invalid") from exc
+        data = None if method == "GET" else json.dumps({"process": process}).encode("utf-8")
+        req = urlrequest.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=data,
+            method=method,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        )
+        try:
+            with urlrequest.urlopen(req, timeout=self._timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except (OSError, ValueError, urlerror.URLError, json.JSONDecodeError) as exc:
+            raise SupervisorUnavailable("control endpoint did not respond") from exc
+        status = payload.get("status")
+        if not isinstance(status, dict):
+            raise SupervisorUnavailable("control endpoint returned an invalid response")
+        return status
+
+
+class SupervisorControlServer(HTTPServer):
+    """Injectable local control server. Production always binds to loopback."""
+
+    allow_reuse_address = False
+
+    def __init__(self, supervisor: Any, token: str, *, port: int = 0) -> None:
+        self.supervisor = supervisor
+        self.token = token
+        super().__init__(("127.0.0.1", port), _SupervisorControlHandler)
+
+
+class _SupervisorControlHandler(BaseHTTPRequestHandler):
+    server: SupervisorControlServer
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if not self._authorized():
+            return
+        if self.path != "/status":
+            self._send(404, {"error": "not found"})
+            return
+        self._send(200, {"status": self.server.supervisor.status_snapshot()})
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if not self._authorized():
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size > 4096:
+                raise ValueError("request is too large")
+            payload = json.loads(self.rfile.read(size).decode("utf-8")) if size else {}
+            process = payload.get("process")
+            if process is not None:
+                from .supervisor import PROCESS_NAMES
+
+                if process not in PROCESS_NAMES:
+                    raise ValueError("unknown process")
+            if self.path == "/start":
+                self.server.supervisor.start(None if process is None else (process,))
+            elif self.path == "/stop":
+                self.server.supervisor.stop(None if process is None else (process,))
+            elif self.path == "/restart" and process is not None:
+                self.server.supervisor.restart_process(process)
+            else:
+                self._send(404, {"error": "not found"})
+                return
+        except (UnicodeDecodeError, ValueError, AttributeError, json.JSONDecodeError) as exc:
+            self._send(400, {"error": str(exc)})
+            return
+        self._send(200, {"status": self.server.supervisor.status_snapshot()})
+
+    def _authorized(self) -> bool:
+        if self.headers.get("Authorization") == f"Bearer {self.server.token}":
+            return True
+        self._send(403, {"error": "forbidden"})
+        return False
+
+    def _send(self, status: int, payload: Mapping[str, object]) -> None:
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def _write_control_file(path: Path, port: int, token: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"host": "127.0.0.1", "port": port, "token": token}), encoding="utf-8")
+    path.chmod(0o600)
+    if os.name == "nt":
+        domain = os.environ.get("USERDOMAIN")
+        username = os.environ.get("USERNAME")
+        account = f"{domain}\\{username}" if domain and username else username
+        if not account:
+            raise RuntimeError("cannot determine the current Windows account for the control-file ACL")
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{account}:(F)"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+
+def _supervisor_client(args: argparse.Namespace) -> SupervisorClientLike:
+    return getattr(args, "supervisor_client", None) or SupervisorClient()
+
+
+def _call_supervisor(args: argparse.Namespace, action: str) -> int:
+    client = _supervisor_client(args)
+    try:
+        if action == "status":
+            snapshot = client.status()
+            for line in format_supervisor_status(snapshot):
+                _p(line)
+        else:
+            getattr(client, action)(args.process)
+    except SupervisorUnavailable as exc:
+        _p(f"ERROR: supervisor is not running ({exc})")
+        return 1
+    return 0
+
+
+def cmd_supervisor_start(args: argparse.Namespace) -> int:
+    return _call_supervisor(args, "start")
+
+
+def cmd_supervisor_stop(args: argparse.Namespace) -> int:
+    return _call_supervisor(args, "stop")
+
+
+def cmd_supervisor_restart(args: argparse.Namespace) -> int:
+    return _call_supervisor(args, "restart")
+
+
+def cmd_supervisor_status(args: argparse.Namespace) -> int:
+    return _call_supervisor(args, "status")
+
+
+def format_supervisor_status(
+    snapshot: Mapping[str, Mapping[str, object]], *, now: datetime | None = None
+) -> list[str]:
+    from .supervisor import PROCESS_NAMES
+
+    observed = now or datetime.now(timezone.utc)
+    lines: list[str] = []
+    for name in PROCESS_NAMES:
+        status = snapshot.get(name, {})
+        started_at = status.get("started_at")
+        uptime = "-"
+        if isinstance(started_at, str):
+            try:
+                started = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                uptime = f"{max(0, int((observed - started).total_seconds()))}s"
+            except ValueError:
+                pass
+        error = status.get("last_error") or "-"
+        lines.append(
+            f"{name}: state={status.get('state', 'unknown')} pid={status.get('pid') or '-'} "
+            f"uptime={uptime} restarts={status.get('restarts', 0)} last_error={error}"
+        )
+    return lines
+
+
+def cmd_supervise(args: argparse.Namespace) -> int:
+    """Run the supervisor and its authenticated loopback control endpoint in this process."""
+
+    event_log = None
+    factory = getattr(args, "supervisor_factory", None)
+    if factory is not None:
+        supervisor = factory(args)
+    else:
+        from .eventlog import EventLog
+        from .supervisor import Supervisor
+
+        _control_home().mkdir(parents=True, exist_ok=True)
+        event_log = EventLog(_control_home() / "supervisor-events.sqlite3")
+        supervisor = Supervisor(event_log)
+    token = secrets.token_urlsafe(32)
+    server = SupervisorControlServer(supervisor, token)
+    control_file = _control_file()
+    try:
+        _write_control_file(control_file, server.server_port, token)
+        supervisor.start()
+        server.timeout = 0.5
+        _p(f"Stock GPLM supervisor listening on 127.0.0.1:{server.server_port}")
+        while True:
+            supervisor.tick()
+            server.handle_request()
+    except KeyboardInterrupt:
+        _p("Stopping Stock GPLM supervisor.")
+        return 0
+    finally:
+        supervisor.stop()
+        server.server_close()
+        try:
+            control_file.unlink()
+        except FileNotFoundError:
+            pass
+        if event_log is not None:
+            event_log.close()
 
 
 def cmd_library(args: argparse.Namespace) -> int:
@@ -1316,19 +1578,36 @@ def build_parser() -> argparse.ArgumentParser:
     from .cli_v1 import register as _register_v1  # PRD v1 roadmap commands (M5.10 - M7.3)
 
     _register_v1(add, stocks)
-    add("status", cmd_status, "lock, live progress and latest runs")
+    from .supervisor import PROCESS_NAMES
+
+    add("supervise", cmd_supervise, "run the four-process supervisor in the foreground")
+    start = add("start", cmd_supervisor_start, "start all supervised processes or one named process")
+    start.add_argument("process", nargs="?", choices=PROCESS_NAMES)
+    stop = add("stop", cmd_supervisor_stop, "stop all supervised processes or one named process")
+    stop.add_argument("process", nargs="?", choices=PROCESS_NAMES)
+    add("status", cmd_supervisor_status, "show the four supervised processes")
+    restart = add("restart", cmd_supervisor_restart, "restart one supervised process")
+    restart.add_argument("process", choices=PROCESS_NAMES)
+    add("app-status", cmd_app_status, "lock, live progress and latest runs")
     sy = add("symbols", cmd_symbols, "list the local universe")
     sy.add_argument("--all", action="store_true")
     return p
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    supervisor_client: SupervisorClientLike | None = None,
+    supervisor_factory: Any = None,
+) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "research":
         from ..m54.cli import main as m54_main
 
         return int(m54_main(argv[1:]) or 0)
     args = build_parser().parse_args(argv)
+    args.supervisor_client = supervisor_client
+    args.supervisor_factory = supervisor_factory
     return int(args.func(args) or 0)
 
 
