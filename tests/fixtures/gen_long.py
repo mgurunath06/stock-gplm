@@ -39,9 +39,9 @@ def _timestamps(sessions: int) -> tuple[pd.DatetimeIndex, np.ndarray, np.ndarray
         raise ValueError("sessions must be positive")
     days = pd.bdate_range(SESSION_START, periods=sessions, tz="Asia/Kolkata")
     offsets = pd.to_timedelta(9 * 60 + 15 + np.arange(MINUTES_PER_SESSION), unit="m")
-    timestamps = pd.DatetimeIndex(
-        np.concatenate([(day + offsets).asi8 for day in days]), tz="UTC"
-    ).tz_convert("Asia/Kolkata")
+    # Built from Timestamp arithmetic, not raw integers, so it is correct under
+    # any pandas datetime resolution (pandas 3 no longer defaults to ns).
+    timestamps = days.repeat(MINUTES_PER_SESSION) + np.tile(offsets, sessions)
     session_number = np.repeat(np.arange(1, sessions + 1), MINUTES_PER_SESSION)
     minute_number = np.tile(np.arange(MINUTES_PER_SESSION), sessions)
     return timestamps, session_number, minute_number

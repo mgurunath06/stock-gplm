@@ -26,7 +26,7 @@ def test_seed_is_byte_identical_and_sessions_are_nse_minutes() -> None:
     assert (per_session.size() == 375).all()
     assert (per_session.min().dt.strftime("%H:%M") == "09:15").all()
     assert (per_session.max().dt.strftime("%H:%M") == "15:29").all()
-    assert not first["timestamp"].dt.dayofweek.isin([5, 6]).any()
+    assert not first["timestamp"].dt.day_of_week.isin([5, 6]).any()
 
 
 def test_manifest_events_and_60m_warmup_boundary() -> None:
