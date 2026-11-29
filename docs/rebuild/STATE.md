@@ -63,13 +63,14 @@
 | S36 | 2026-11-29 | 1ead543 | 368 passed (with S36b) | Accepted (fix: restored pre-S36 screener API, see S36b) |
 | S36b | 2026-11-29 | 1ead543 | 368 passed | Accepted after 2nd pass (fixes: pivot names clashed with r2; duplicate DSL names now refused; turns green = cross) |
 | S37 | 2026-11-29 | 7b43a92 | 373 passed | Accepted (fixes: ledger lookup tolerant of store doubles; S28 test double extended). Open: live notifier must honour the per-strategy alert switch (wire in S42) |
-| S37c | 2026-11-29 | this commit | 387 passed | Accepted (fixes: readiness grid uses the NSE holiday calendar, not weekdays; S29 test runs the deferred api restart) |
+| S37c | 2026-11-29 | ba68fbc | 387 passed | Accepted (fixes: readiness grid uses the NSE holiday calendar, not weekdays; S29 test runs the deferred api restart) |
 | S37b | 2026-11-29 | c4907c4 | 381 passed | Accepted (no fix needed) |
 | S37a | 2026-11-29 | bd9bd91 | 376 passed | Accepted (no fix needed) |
+| S38 | 2026-11-29 | this commit | 393 passed; local gradlew assembleDebug assembleRelease OK (JDK 21) | Accepted (Claude added gradle-wrapper.jar via gradle wrapper 8.11.1; secret scan skips local build output) |
 
 ## Next session
 
-S38
+S39
 
 ## Open issues
 
