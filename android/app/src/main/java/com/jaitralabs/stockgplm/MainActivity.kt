@@ -42,12 +42,12 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 
-private val Background = Color(0xFF070B14)
-private val CardColor = Color(0xFF0E1424)
-private val Border = Color(0xFF1C2640)
-private val TextPrimary = Color(0xFFE6EBF5)
-private val TextMuted = Color(0xFF93A0B8)
-private val Accent = Color(0xFF4C8DFF)
+val Background = Color(0xFF070B14)
+val CardColor = Color(0xFF0E1424)
+val Border = Color(0xFF1C2640)
+val TextPrimary = Color(0xFFE6EBF5)
+val TextMuted = Color(0xFF93A0B8)
+val Accent = Color(0xFF4C8DFF)
 val LongColor = Color(0xFF2BD4A4)
 val ShortColor = Color(0xFFFF6B6B)
 val ShadowViolet = Color(0xFFB9A6FF)
@@ -215,7 +215,10 @@ private fun PairScreen(onPair: (PairingPayload, String, (String) -> Unit) -> Uni
 
 @Composable
 private fun AppShell(pairedPc: String, onUnpair: () -> Unit) {
+    val context = LocalContext.current
+    val repository = remember(context) { StockGplmRuntime.repository(context) }
     var selectedIndex by remember { mutableIntStateOf(0) }
+    var stockRoute by remember { mutableStateOf<String?>(null) }
     val tabs = AppTab.entries
     Scaffold(
         containerColor = Background,
@@ -225,7 +228,10 @@ private fun AppShell(pairedPc: String, onUnpair: () -> Unit) {
                     NavigationBarItem(
                         modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp),
                         selected = selectedIndex == index,
-                        onClick = { selectedIndex = index },
+                        onClick = {
+                            selectedIndex = index
+                            if (tab != AppTab.Stocks) stockRoute = null
+                        },
                         icon = { Text(tab.label.take(1)) },
                         label = { Text(tab.label) },
                         colors = NavigationBarItemDefaults.colors(
@@ -240,10 +246,23 @@ private fun AppShell(pairedPc: String, onUnpair: () -> Unit) {
             }
         },
     ) { padding ->
-        if (tabs[selectedIndex] == AppTab.Health) {
-            SettingsScreen(pairedPc, onUnpair, Modifier.padding(padding))
-        } else {
-            PlaceholderScreen(tabs[selectedIndex].label, Modifier.padding(padding))
+        when (tabs[selectedIndex]) {
+            AppTab.Today -> if (repository == null) {
+                PlaceholderScreen("Today data unavailable", Modifier.padding(padding))
+            } else {
+                TodayScreen(
+                    repository = repository,
+                    onOpenHealth = { selectedIndex = AppTab.Health.ordinal },
+                    onOpenStock = { symbol ->
+                        stockRoute = "stock/$symbol"
+                        selectedIndex = AppTab.Stocks.ordinal
+                    },
+                    modifier = Modifier.padding(padding),
+                )
+            }
+            AppTab.Stocks -> PlaceholderScreen(stockRoute ?: "Stocks", Modifier.padding(padding))
+            AppTab.Strategies -> PlaceholderScreen("Strategies", Modifier.padding(padding))
+            AppTab.Health -> SettingsScreen(pairedPc, onUnpair, Modifier.padding(padding))
         }
     }
 }

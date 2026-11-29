@@ -1,0 +1,33 @@
+{
+  "date": "2026-11-30",
+  "readiness": {
+    "status": "green",
+    "state": "ready",
+    "message": "Ready",
+    "needs_owner": false,
+    "updated_at": "2026-11-30T09:16:00+05:30"
+  },
+  "watchlists": {
+    "nifty200": {"label": "Nifty 200", "available": true, "symbols": ["RELIANCE", "HDFCBANK", "TCS"]},
+    "nifty50": {"label": "Nifty 50", "available": true, "symbols": ["RELIANCE", "HDFCBANK"]},
+    "my": {"label": "My watchlist", "available": true, "storage": "browser", "symbols": []},
+    "fno": {"label": "F&O stocks", "available": true, "symbols": ["RELIANCE", "HDFCBANK", "TCS"]}
+  },
+  "indices": [
+    {"name": "NIFTY 50", "available": true, "last": 26320.5, "change_pct": 0.42, "sparkline": [26210.0, 26270.0, 26320.5], "trend_vs_ema20": "above", "asof": "2026-11-30T10:00:00+05:30"},
+    {"name": "BANK NIFTY", "available": true, "last": 59810.2, "change_pct": -0.18, "sparkline": [59920.0, 59870.0, 59810.2], "trend_vs_ema20": "below", "asof": "2026-11-30T10:00:00+05:30"}
+  ],
+  "breadth": {"advancers": 121, "decliners": 70, "unchanged": 4, "covered": 195, "selected": 200},
+  "sectors": [
+    {"name": "IT", "change_pct": 0.8, "signal_count": 2},
+    {"name": "Banks", "change_pct": -0.3, "signal_count": 1}
+  ],
+  "signals": [
+    {"seq": 11, "symbol": "RELIANCE", "direction": "long", "strategy": "owner-ema13x20", "strategy_state": "Active", "timeframe": "5m", "bar_time": "2026-11-30T09:20:00+05:30", "entry": 1580.0, "stop": 1568.0, "target": 1608.0, "risk_reward": 2.33},
+    {"seq": 12, "symbol": "HDFCBANK", "direction": "short", "strategy": "breakdown", "strategy_state": "Active", "timeframe": "15m", "bar_time": "2026-11-30T09:30:00+05:30", "entry": 997.0, "stop": 1002.0, "target": 987.0, "status": "closed", "exit_time": "2026-11-30T10:05:00+05:30", "outcome": "stop", "net_r": -1.08},
+    {"seq": 13, "symbol": "RELIANCE", "direction": "long", "strategy": "shadow-pullback", "strategy_state": "Shadow", "timeframe": "30m", "bar_time": "2026-11-30T09:45:00+05:30", "entry": 1585.0, "stop": 1574.0, "target": 1610.0, "r": 2.27},
+    {"seq": 14, "symbol": "TCS", "direction": "long", "strategy": "swing", "strategy_state": "Active", "timeframe": "1d", "bar_time": "2026-11-30T09:35:00+05:30", "entry": 3210.0, "stop": 3180.0, "target": 3270.0, "exit_time": "2026-11-30T10:10:00+05:30", "exit_reason": "target", "r_multiple": 1.92}
+  ],
+  "decisions": [{"kind": "confirmation", "title": "strategy_state", "detail": {"strategy": "owner-ema13x20"}}],
+  "numbers": {"signals": 4, "paper_trades": 2, "open": 2, "closed_net_r": 0.84}
+}
