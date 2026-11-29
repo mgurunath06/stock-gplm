@@ -1,242 +1,628 @@
 #!/usr/bin/env python3
-"""GPLM live test collector (M8 prototype): completed 1-minute NSE candles from Shoonya.
+"""GPLM raw Shoonya WebSocket collector.
 
 Read-only market data only: no order, position or account-changing call is made.
-Uses ONLY the cached session token written by ~/shoonya_session.py (never prompts,
-never reads the API secret). If the token is missing/expired it stops and says so.
+The cached Shoonya session, watchlist/token loading, command-line interface and
+``~/gplm-live/data/<YYYY-MM-DD>/`` layout are retained from the REST collector.
 
-Output (append-only, under ~/gplm-live/data/<YYYY-MM-DD>/):
-  history.jsonl  warm-up bars from previous sessions (written once at start)
-  bars.jsonl     completed bars of today, appended each minute (never rewritten)
-  heartbeat.json atomic status snapshot (last cycle, lag, failures, token state)
+Output (UTF-8, append-only):
+  raw-ticks.jsonl  every callback payload, unchanged inside a receive-time envelope
+  raw-bars.jsonl   completed one-minute bars built from stream ticks
+  events.jsonl     connection and gap events
+  heartbeat.json   atomic status snapshot
+
+This module never writes ``bars.jsonl``. The PC continues to consume the old
+collector's reconciled file until S16 is deployed and accepted. Deploy S15 and
+S16 together; deploying this collector alone would stop the PC's live input.
+
+The Shoonya API import is deliberately inside :func:`session_api`, so the pure
+tick-to-bar builder and its tests need neither Shoonya nor a network connection.
 """
+
+from __future__ import annotations
+
 import argparse
+import inspect
 import json
 import os
 import sys
 import tempfile
-import time
+import threading
 import zipfile
-from datetime import date, datetime, time as dtime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
+from typing import Any, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
-sys.path.insert(0, str(Path.home()))
-from shoonya_session import create_api, load_token  # noqa: E402  (cached token only)
 
 IST = ZoneInfo("Asia/Kolkata")
 ROOT = Path.home() / "gplm-live"
 MASTER = Path.home() / "StockGPLMDownloads" / "config" / "NSE_symbols.txt.zip"
 OPEN, CLOSE = dtime(9, 15), dtime(15, 30)
 STOP_AFTER = dtime(15, 33)
-CONTRACT = "stock-gplm.live-collector.v1"
-INDEX_TS = {"NIFTY": "NIFTY INDEX", "BANKNIFTY": "NIFTY BANK", "INDIAVIX": "INDIA VIX"}  # watchlist name -> master
+CONTRACT = "stock-gplm.raw-live-collector.v2"
+INDEX_TS = {
+    "NIFTY": "NIFTY INDEX",
+    "BANKNIFTY": "NIFTY BANK",
+    "INDIAVIX": "INDIA VIX",
+}
 
 
-def now_ist():
+def now_ist() -> datetime:
     return datetime.now(IST)
 
 
-def epoch(dt):
-    return str(int(dt.timestamp()))
-
-
-def write_atomic(path, obj):
+def write_atomic(path: Path, obj: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".hb-", dir=path.parent)
-    with os.fdopen(fd, "w") as f:
-        json.dump(obj, f, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(obj, handle, ensure_ascii=False, indent=1)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
 
 
-def log(msg):
-    line = f"{now_ist():%H:%M:%S} {msg}"
-    print(line, flush=True)
+def log(message: str) -> None:
+    print(f"{now_ist():%H:%M:%S} {message}", flush=True)
 
 
-def load_tokens(symbols):
-    with zipfile.ZipFile(MASTER) as z:
-        rows = z.read(z.namelist()[0]).decode().splitlines()
-    by_ts, by_sym = {}, {}
-    for r in rows[1:]:
-        p = r.split(",")
-        if len(p) < 6 or p[0] != "NSE":
+def load_tokens(symbols: Iterable[str]) -> tuple[dict[str, str], list[str]]:
+    with zipfile.ZipFile(MASTER) as archive:
+        rows = archive.read(archive.namelist()[0]).decode("utf-8").splitlines()
+    by_trading_symbol: dict[str, str] = {}
+    by_symbol: dict[str, str] = {}
+    for row in rows[1:]:
+        parts = row.split(",")
+        if len(parts) < 6 or parts[0] != "NSE":
             continue
-        by_ts[p[4]] = p[1]
-        if p[5] == "EQ":
-            by_sym.setdefault(p[3], p[1])
-    out, missing = {}, []
-    for s in symbols:
-        s = s.strip().upper()
-        if not s:
+        by_trading_symbol[parts[4]] = parts[1]
+        if parts[5] == "EQ":
+            by_symbol.setdefault(parts[3], parts[1])
+
+    output: dict[str, str] = {}
+    missing: list[str] = []
+    for raw_symbol in symbols:
+        symbol = raw_symbol.strip().upper()
+        if not symbol:
             continue
-        if s in INDEX_TS:
-            tok = by_ts.get(INDEX_TS[s])
+        if symbol in INDEX_TS:
+            token = by_trading_symbol.get(INDEX_TS[symbol])
         else:
-            tok = by_ts.get(f"{s}-EQ") or by_sym.get(s)
-        (out.__setitem__(s, tok) if tok else missing.append(s))
-    return out, missing
+            token = by_trading_symbol.get(f"{symbol}-EQ") or by_symbol.get(symbol)
+        if token:
+            output[symbol] = token
+        else:
+            missing.append(symbol)
+    return output, missing
 
 
-def session_api():
+def session_api() -> Any:
+    """Create and validate the existing cached-token Shoonya session lazily."""
+
+    home = str(Path.home())
+    if home not in sys.path:
+        sys.path.insert(0, home)
+    from shoonya_session import create_api, load_token  # type: ignore[import-not-found]
+
     cached = load_token()
     if not cached:
-        raise SystemExit("TOKEN_MISSING_OR_EXPIRED: run `python3 ~/shoonya_session.py` on Oracle first")
+        raise SystemExit(
+            "TOKEN_MISSING_OR_EXPIRED: run `python3 ~/shoonya_session.py` on Oracle first"
+        )
     api = create_api()
     api.injectOAuthHeader(cached["token"], cached["uid"], cached["account_id"])
-    chk = api.get_limits()
-    if not (isinstance(chk, dict) and chk.get("stat") == "Ok"):
-        raise SystemExit("TOKEN_REJECTED: session not valid; log in again with ~/shoonya_session.py")
+    check = api.get_limits()
+    if not (isinstance(check, dict) and check.get("stat") == "Ok"):
+        raise SystemExit(
+            "TOKEN_REJECTED: session not valid; log in again with ~/shoonya_session.py"
+        )
     return api
 
 
-def parse(item):
-    if isinstance(item, str):
-        item = json.loads(item)
-    t = datetime.strptime(item["time"], "%d-%m-%Y %H:%M:%S").replace(tzinfo=IST)
-    o, h, l, c = (float(item[k]) for k in ("into", "inth", "intl", "intc"))
-    if not (l <= min(o, c) <= max(o, c) <= h):
-        raise ValueError("OHLC inconsistency")
-    return t, {"t": t.strftime("%Y-%m-%dT%H:%M"), "o": o, "h": h, "l": l, "c": c,
-               "v": float(item.get("intv") or 0), "vwap": float(item.get("intvwap") or 0)}
+def _as_float(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
-def fetch(api, token, start, end):
-    resp = api.get_time_price_series(exchange="NSE", token=token, starttime=epoch(start), endtime=epoch(end),
-                                     interval=1)
-    if not resp:
-        return []
-    if isinstance(resp, dict):
-        if resp.get("stat") == "Not_Ok":
-            raise RuntimeError(str(resp.get("emsg", "Not_Ok"))[:120])
-        return []
-    out = []
-    for it in resp:
-        t, bar = parse(it)
-        if OPEN <= t.time() < CLOSE:
-            out.append((t, bar))
-    out.sort(key=lambda x: x[0])
-    return out
+def _feed_time(tick: Mapping[str, Any], received_at: datetime) -> datetime:
+    feed_time = tick.get("ft")
+    if feed_time not in (None, ""):
+        try:
+            return datetime.fromtimestamp(float(feed_time), tz=IST)
+        except (TypeError, ValueError, OSError):
+            pass
+    for key in ("time", "timestamp"):
+        raw = tick.get(key)
+        if not isinstance(raw, str) or not raw:
+            continue
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=IST)
+        return parsed.astimezone(IST)
+    return received_at.astimezone(IST)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--watchlist", default=str(ROOT / "watchlist.txt"))
-    ap.add_argument("--warmup-days", type=int, default=10, help="calendar days of history to fetch at start")
-    ap.add_argument("--pause", type=float, default=0.12, help="seconds between API calls")
-    ap.add_argument("--lag", type=float, default=4.0, help="seconds after minute close before polling")
-    ap.add_argument("--once", action="store_true", help="single cycle (test)")
-    a = ap.parse_args()
+def _minute(value: datetime) -> datetime:
+    return value.astimezone(IST).replace(second=0, microsecond=0)
 
-    syms = [s for ln in Path(a.watchlist).read_text().splitlines() for s in ln.split("#", 1)[0].split()]
-    tokens, missing = load_tokens(syms)
+
+def _json_number(value: float) -> int | float:
+    return int(value) if value.is_integer() else value
+
+
+@dataclass
+class _OpenBar:
+    first_time: datetime
+    last_time: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+
+    def add(self, tick_time: datetime, price: float, volume_delta: float) -> None:
+        self.high = max(self.high, price)
+        self.low = min(self.low, price)
+        if tick_time < self.first_time:
+            self.first_time = tick_time
+            self.open = price
+        if tick_time >= self.last_time:
+            self.last_time = tick_time
+            self.close = price
+        self.volume += volume_delta
+
+
+class TickBarBuilder:
+    """Pure, thread-safe stream-tick to immutable one-minute bar builder."""
+
+    def __init__(
+        self,
+        token_to_symbol: Mapping[str, str],
+        written_minutes: Iterable[tuple[str, str]] = (),
+    ) -> None:
+        self._token_to_symbol = {str(token): symbol for token, symbol in token_to_symbol.items()}
+        self._written: set[tuple[str, str]] = set(written_minutes)
+        self._open: dict[tuple[str, datetime], _OpenBar] = {}
+        self._last_cumulative: dict[str, tuple[datetime, float]] = {}
+        self._closed_before: datetime | None = None
+        self._lock = threading.Lock()
+
+        for _symbol, minute_text in self._written:
+            parsed = datetime.fromisoformat(minute_text)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=IST)
+            boundary = _minute(parsed) + timedelta(minutes=1)
+            if self._closed_before is None or boundary > self._closed_before:
+                self._closed_before = boundary
+
+    def add_tick(
+        self, tick: Mapping[str, Any], received_at: datetime
+    ) -> list[dict[str, Any]]:
+        """Consume one tick and return bars completed by its feed time."""
+
+        token = tick.get("tk")
+        symbol = self._token_to_symbol.get(str(token)) if token is not None else None
+        if symbol is None:
+            raw_symbol = tick.get("s") or tick.get("ts")
+            if isinstance(raw_symbol, str) and raw_symbol:
+                symbol = raw_symbol.removesuffix("-EQ")
+        price = _as_float(tick.get("lp"))
+        if symbol is None or price is None:
+            return []
+
+        tick_time = _feed_time(tick, received_at)
+        tick_minute = _minute(tick_time)
+        built_at = received_at.astimezone(IST)
+        with self._lock:
+            if self._closed_before is not None and tick_minute < self._closed_before:
+                return []
+
+            completed: list[dict[str, Any]] = []
+            if self._closed_before is None or tick_minute > self._closed_before:
+                completed = self._finalize_before(tick_minute, built_at)
+                self._closed_before = tick_minute
+
+            cumulative = _as_float(tick.get("v"))
+            volume_delta = 0.0
+            previous = self._last_cumulative.get(symbol)
+            if cumulative is not None:
+                if previous is not None and tick_time >= previous[0] and cumulative >= previous[1]:
+                    volume_delta = cumulative - previous[1]
+                if previous is None or tick_time >= previous[0]:
+                    self._last_cumulative[symbol] = (tick_time, cumulative)
+
+            key = (symbol, tick_minute)
+            current = self._open.get(key)
+            if current is None:
+                self._open[key] = _OpenBar(
+                    first_time=tick_time,
+                    last_time=tick_time,
+                    open=price,
+                    high=price,
+                    low=price,
+                    close=price,
+                    volume=volume_delta,
+                )
+            else:
+                current.add(tick_time, price, volume_delta)
+            return completed
+
+    def flush_due(
+        self, now: datetime, delay_seconds: float
+    ) -> list[dict[str, Any]]:
+        """Finalize bars whose minute ended at least ``delay_seconds`` ago."""
+
+        cutoff = _minute(now.astimezone(IST) - timedelta(seconds=max(0.0, delay_seconds)))
+        with self._lock:
+            if self._closed_before is not None and cutoff <= self._closed_before:
+                return []
+            completed = self._finalize_before(cutoff, now.astimezone(IST))
+            self._closed_before = cutoff
+            return completed
+
+    def reset_volume_baselines(self) -> None:
+        """Prevent cumulative volume across a connection gap entering one bar."""
+
+        with self._lock:
+            self._last_cumulative.clear()
+
+    def _finalize_before(
+        self, cutoff: datetime, built_at: datetime
+    ) -> list[dict[str, Any]]:
+        completed: list[dict[str, Any]] = []
+        keys = sorted(
+            (key for key in self._open if key[1] < cutoff),
+            key=lambda item: (item[1], item[0]),
+        )
+        for key in keys:
+            symbol, bar_minute = key
+            bar = self._open.pop(key)
+            minute_text = bar_minute.strftime("%Y-%m-%dT%H:%M")
+            written_key = (symbol, minute_text)
+            if written_key in self._written:
+                continue
+            completed.append(
+                {
+                    "s": symbol,
+                    "t": minute_text,
+                    "o": _json_number(bar.open),
+                    "h": _json_number(bar.high),
+                    "l": _json_number(bar.low),
+                    "c": _json_number(bar.close),
+                    "v": _json_number(bar.volume),
+                    "source": "stream",
+                    "built_at": built_at.isoformat(timespec="microseconds"),
+                }
+            )
+            self._written.add(written_key)
+        return completed
+
+
+class _JsonlAppender:
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self._handle = path.open("a", encoding="utf-8", newline="\n", buffering=1)
+        self._lock = threading.Lock()
+
+    def append(self, value: Mapping[str, Any]) -> None:
+        line = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        with self._lock:
+            self._handle.write(line + "\n")
+            self._handle.flush()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._handle.closed:
+                return
+            self._handle.flush()
+            os.fsync(self._handle.fileno())
+            self._handle.close()
+
+
+class RawStreamFiles:
+    """Append-only file boundary around the pure builder."""
+
+    def __init__(self, day_dir: Path) -> None:
+        self.raw_ticks_path = day_dir / "raw-ticks.jsonl"
+        self.raw_bars_path = day_dir / "raw-bars.jsonl"
+        self.events_path = day_dir / "events.jsonl"
+        self._ticks = _JsonlAppender(self.raw_ticks_path)
+        self._bars = _JsonlAppender(self.raw_bars_path)
+        self._events = _JsonlAppender(self.events_path)
+
+    def write_tick(self, tick: Any, received_at: datetime) -> None:
+        self._ticks.append(
+            {
+                "received_at": received_at.astimezone(IST).isoformat(timespec="microseconds"),
+                "tick": tick,
+            }
+        )
+
+    def write_bars(self, bars: Iterable[Mapping[str, Any]]) -> int:
+        count = 0
+        for bar in bars:
+            self._bars.append(bar)
+            count += 1
+        return count
+
+    def write_event(self, event: Mapping[str, Any]) -> None:
+        self._events.append(event)
+
+    def close(self) -> None:
+        self._ticks.close()
+        self._bars.close()
+        self._events.close()
+
+    def __enter__(self) -> "RawStreamFiles":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+def record_stream_tick(
+    files: RawStreamFiles,
+    builder: TickBarBuilder,
+    tick: Any,
+    received_at: datetime,
+) -> int:
+    """Persist every raw callback, then derive a bar only from mapping ticks."""
+
+    files.write_tick(tick, received_at)
+    parsed = tick
+    if isinstance(tick, str):
+        try:
+            parsed = json.loads(tick)
+        except json.JSONDecodeError:
+            return 0
+    if not isinstance(parsed, Mapping):
+        return 0
+    return files.write_bars(builder.add_tick(parsed, received_at))
+
+
+def load_written_minutes(path: Path) -> set[tuple[str, str]]:
+    if not path.exists():
+        return set()
+    written: set[tuple[str, str]] = set()
+    with path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            try:
+                written.add((str(row["s"]), str(row["t"])))
+            except (KeyError, TypeError) as exc:
+                raise ValueError(f"invalid raw bar at {path}:{line_number}") from exc
+    return written
+
+
+def _event(kind: str, at: datetime, **details: Any) -> dict[str, Any]:
+    return {"event": kind, "at": at.astimezone(IST).isoformat(timespec="microseconds"), **details}
+
+
+def run_stream(
+    api: Any,
+    tokens: Mapping[str, str],
+    day_dir: Path,
+    heartbeat_path: Path,
+    heartbeat: dict[str, Any],
+    *,
+    lag_seconds: float,
+    reconnect_delay: float,
+    once: bool,
+) -> None:
+    token_to_symbol = {str(token): symbol for symbol, token in tokens.items()}
+    instruments = [f"NSE|{token}" for token in tokens.values()]
+    raw_bars_path = day_dir / "raw-bars.jsonl"
+    builder = TickBarBuilder(token_to_symbol, load_written_minutes(raw_bars_path))
+    connected = threading.Event()
+    reconnect_requested = threading.Event()
+    first_tick = threading.Event()
+    stopping = threading.Event()
+    status_lock = threading.Lock()
+    gap_lock = threading.Lock()
+    gap_started: datetime | None = None
+    ever_opened = False
+
+    with RawStreamFiles(day_dir) as files:
+        def update_heartbeat(**changes: Any) -> None:
+            with status_lock:
+                heartbeat.update(changes)
+                write_atomic(heartbeat_path, heartbeat)
+
+        def open_gap(reason: str) -> None:
+            nonlocal gap_started
+            at = now_ist()
+            with gap_lock:
+                if gap_started is None:
+                    gap_started = at
+                    files.write_event(_event("gap_open", at, reason=reason))
+            builder.reset_volume_baselines()
+            update_heartbeat(state="RECONNECTING", gap_reason=reason, updated=at.isoformat())
+
+        def on_tick(payload: Any) -> None:
+            if stopping.is_set():
+                return
+            received_at = now_ist()
+            new_bars = record_stream_tick(files, builder, payload, received_at)
+            first_tick.set()
+            with status_lock:
+                heartbeat["ticks"] = int(heartbeat.get("ticks", 0)) + 1
+                heartbeat["raw_bars"] = int(heartbeat.get("raw_bars", 0)) + new_bars
+                heartbeat["last_tick_at"] = received_at.isoformat(timespec="microseconds")
+
+        def on_open() -> None:
+            nonlocal ever_opened, gap_started
+            at = now_ist()
+            api.subscribe(instruments, feed_type="t")
+            with gap_lock:
+                previous_gap = gap_started
+                gap_started = None
+            if previous_gap is not None:
+                files.write_event(
+                    _event(
+                        "gap_close",
+                        at,
+                        started_at=previous_gap.isoformat(timespec="microseconds"),
+                        resubscribed=len(instruments),
+                    )
+                )
+            else:
+                files.write_event(_event("socket_open", at, subscribed=len(instruments)))
+            ever_opened = True
+            connected.set()
+            update_heartbeat(
+                state="SUBSCRIBED",
+                subscribed=len(instruments),
+                updated=at.isoformat(timespec="microseconds"),
+            )
+
+        def on_close(*details: Any) -> None:
+            if stopping.is_set():
+                return
+            connected.clear()
+            open_gap("socket_close" + (f": {details!r}" if details else ""))
+            reconnect_requested.set()
+
+        def on_error(error: Any) -> None:
+            if stopping.is_set():
+                return
+            connected.clear()
+            open_gap(f"socket_error: {error!s}"[:240])
+            reconnect_requested.set()
+
+        def on_order_update(_message: Any) -> None:
+            return
+
+        def start_socket() -> None:
+            method = api.start_websocket
+            supported = inspect.signature(method).parameters
+            callbacks = {
+                "order_update_callback": on_order_update,
+                "subscribe_callback": on_tick,
+                "socket_open_callback": on_open,
+                "socket_close_callback": on_close,
+                "socket_error_callback": on_error,
+            }
+            method(**{name: callback for name, callback in callbacks.items() if name in supported})
+
+        files.write_event(_event("collector_start", now_ist(), instruments=len(instruments)))
+        update_heartbeat(state="SUBSCRIBING", updated=now_ist().isoformat(timespec="microseconds"))
+        start_socket()
+
+        try:
+            while True:
+                current = now_ist()
+                if current.time() >= STOP_AFTER:
+                    update_heartbeat(state="STOPPED_AFTER_CLOSE", updated=current.isoformat())
+                    log("market closed; stopping")
+                    return
+
+                flushed = files.write_bars(builder.flush_due(current, lag_seconds))
+                if flushed:
+                    with status_lock:
+                        heartbeat["raw_bars"] = int(heartbeat.get("raw_bars", 0)) + flushed
+
+                if once and first_tick.is_set():
+                    update_heartbeat(state="STOPPED_ONCE", updated=current.isoformat())
+                    return
+
+                if reconnect_requested.wait(timeout=0.5):
+                    reconnect_requested.clear()
+                    delay = max(1.0, reconnect_delay)
+                    if connected.wait(timeout=delay):
+                        continue
+                    log(f"WebSocket reconnect after {delay:.1f}s gap")
+                    start_socket()
+                elif ever_opened and connected.is_set():
+                    with status_lock:
+                        heartbeat["state"] = "RUNNING"
+        finally:
+            stopping.set()
+            files.write_event(_event("collector_stop", now_ist()))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--watchlist", default=str(ROOT / "watchlist.txt"))
+    parser.add_argument(
+        "--warmup-days",
+        type=int,
+        default=10,
+        help="retained for CLI compatibility; S15 performs no REST candle warm-up",
+    )
+    parser.add_argument(
+        "--pause",
+        type=float,
+        default=0.12,
+        help="reconnect delay floor; retained from the previous collector CLI",
+    )
+    parser.add_argument(
+        "--lag",
+        type=float,
+        default=4.0,
+        help="seconds after minute close before timer finalization",
+    )
+    parser.add_argument("--once", action="store_true", help="stop after the first stream tick")
+    args = parser.parse_args()
+
+    watchlist = Path(args.watchlist)
+    symbols = [
+        symbol
+        for line in watchlist.read_text(encoding="utf-8").splitlines()
+        for symbol in line.split("#", 1)[0].split()
+    ]
+    tokens, missing = load_tokens(symbols)
     today = now_ist().date()
     day_dir = ROOT / "data" / today.isoformat()
     day_dir.mkdir(parents=True, exist_ok=True)
-    hb_path = day_dir / "heartbeat.json"
-    hb = {"contract": CONTRACT, "date": today.isoformat(), "symbols": len(tokens), "missing": missing,
-          "started": now_ist().isoformat(timespec="seconds"), "state": "STARTING", "pid": os.getpid()}
-    write_atomic(hb_path, hb)
+    heartbeat_path = day_dir / "heartbeat.json"
+    heartbeat: dict[str, Any] = {
+        "contract": CONTRACT,
+        "date": today.isoformat(),
+        "symbols": len(tokens),
+        "missing": missing,
+        "started": now_ist().isoformat(timespec="seconds"),
+        "state": "STARTING",
+        "pid": os.getpid(),
+        "ticks": 0,
+        "raw_bars": 0,
+    }
+    write_atomic(heartbeat_path, heartbeat)
     try:
         api = session_api()
     except SystemExit as exc:
-        hb.update(state="AUTH_FAILED", error=str(exc))
-        write_atomic(hb_path, hb)
+        heartbeat.update(state="AUTH_FAILED", error=str(exc))
+        write_atomic(heartbeat_path, heartbeat)
         raise
     log(f"session OK; {len(tokens)} symbols, missing={missing}")
-
-    last = {}  # symbol -> last written minute (datetime)
-    bars_path = day_dir / "bars.jsonl"
-    if bars_path.exists():  # resume: never duplicate
-        for line in bars_path.read_text().splitlines():
-            r = json.loads(line)
-            last[r["s"]] = max(last.get(r["s"], datetime.min.replace(tzinfo=IST)),
-                               datetime.fromisoformat(r["t"]).replace(tzinfo=IST))
-
-    hist_path = day_dir / "history.jsonl"
-    extra_path = day_dir / "history-extra.jsonl"  # warm-up for symbols added after the first start of the day
-    have_hist = set()
-    for p in (hist_path, extra_path):
-        if p.exists():
-            have_hist |= {json.loads(x)["s"] for x in p.read_text().splitlines() if x.strip()}
-    need = {s: t for s, t in tokens.items() if s not in have_hist} if hist_path.exists() else tokens
-    if need:
-        target = extra_path if hist_path.exists() else hist_path
-        days = [today - timedelta(days=k) for k in range(a.warmup_days, 0, -1)]
-        days = [d for d in days if d.weekday() < 5]
-        tmp = target.with_suffix(".partial")
-        n = 0
-        hb.update(state="WARMING_UP")
-        write_atomic(hb_path, hb)
-        if target == extra_path and extra_path.exists():
-            tmp.write_bytes(extra_path.read_bytes())
-        with tmp.open("a") as f:
-            for s, tok in need.items():
-                for d in days:
-                    try:
-                        for _t, bar in fetch(api, tok, datetime.combine(d, OPEN, IST),
-                                             datetime.combine(d, CLOSE, IST)):
-                            f.write(json.dumps({"s": s, **bar}) + "\n")
-                            n += 1
-                    except Exception as exc:  # keep going; recorded
-                        log(f"warmup {s} {d} failed: {exc}")
-                    time.sleep(a.pause)
-        os.replace(tmp, target)
-        log(f"warm-up written: {n} bars for {len(need)} symbol(s) -> {target.name}")
-
-    hb.update(state="RUNNING", cycles=0, failures_total=0)
-    while True:
-        now = now_ist()
-        if now.time() >= STOP_AFTER:
-            hb.update(state="STOPPED_AFTER_CLOSE")
-            write_atomic(hb_path, hb)
-            log("market closed; stopping")
-            return
-        if now.time() < OPEN:
-            hb.update(state="WAITING_FOR_OPEN", updated=now.isoformat(timespec="seconds"))
-            write_atomic(hb_path, hb)
-            time.sleep(min(30, (datetime.combine(today, OPEN, IST) - now).total_seconds() + a.lag))
-            continue
-        cur_min = now.replace(second=0, microsecond=0)  # bars strictly before this are complete
-        t0 = time.time()
-        new, fails = 0, []
-        with bars_path.open("a") as f:
-            for s, tok in tokens.items():
-                since = last.get(s)
-                start = max(datetime.combine(today, OPEN, IST),
-                            (since + timedelta(minutes=1)) if since else datetime.combine(today, OPEN, IST))
-                if start >= cur_min:
-                    continue
-                try:
-                    for t, bar in fetch(api, tok, start - timedelta(minutes=1), cur_min):
-                        if t >= cur_min or (since and t <= since):
-                            continue
-                        f.write(json.dumps({"s": s, **bar, "rx": now_ist().strftime("%H:%M:%S")}) + "\n")
-                        last[s] = since = t
-                        new += 1
-                except Exception as exc:
-                    fails.append(f"{s}: {str(exc)[:80]}")
-                time.sleep(a.pause)
-            f.flush()
-            os.fsync(f.fileno())
-        dur = time.time() - t0
-        hb.update(state="RUNNING", updated=now_ist().isoformat(timespec="seconds"),
-                  last_complete_minute=(cur_min - timedelta(minutes=1)).strftime("%H:%M"),
-                  cycle_seconds=round(dur, 1), new_bars=new, failures=fails[:10],
-                  cycles=hb["cycles"] + 1, failures_total=hb["failures_total"] + len(fails),
-                  symbols_current=sum(1 for v in last.values() if v >= cur_min - timedelta(minutes=2)))
-        write_atomic(hb_path, hb)
-        log(f"cycle {hb['cycles']}: +{new} bars in {dur:.1f}s, {len(fails)} failures")
-        if fails and any("session" in x.lower() for x in fails):
-            hb.update(state="AUTH_EXPIRED")
-            write_atomic(hb_path, hb)
-            raise SystemExit("session expired mid-run; log in again and restart")
-        if a.once:
-            return
-        nxt = cur_min + timedelta(minutes=1, seconds=a.lag)
-        time.sleep(max(1.0, (nxt - now_ist()).total_seconds()))
+    run_stream(
+        api,
+        tokens,
+        day_dir,
+        heartbeat_path,
+        heartbeat,
+        lag_seconds=args.lag,
+        reconnect_delay=args.pause,
+        once=args.once,
+    )
 
 
 if __name__ == "__main__":
