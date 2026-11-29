@@ -54,12 +54,13 @@
 | S28 | 2026-11-29 | 2ae6b6c | api package on the stdlib: token-protected read endpoints (signals, stocks, strategies, processes, why, health) + SSE events, openapi.json and offline /docs, 127.0.0.1 default; pbkdf2-hashed revocable device tokens; worker pushes Active, unmuted, non-catch-up notes via ntfy with a cursor and runs the paper tracker with the strategy timeframe's EMA20; 13 tests pass | Pass after 1 Claude addition (engine notes now carry a title and entry/stop/target message, so phone pushes are readable) |
 | S29 | 2026-11-29 | f098670 | API writes: strategy state (S05 transition, next candle), Took/Skip, drift recovery approval, process control; 2-minute single-use confirmations via app, gplm approve/pending or ntfy one-time action URL; Idempotency-Key replay; audit events; CSRF for browser origins; 5 tests pass | Pass after 1 Claude fix (POST to a read endpoint returned 404 instead of 405; S28 route test widened for the new write routes) |
 | S30 | 2026-11-29 | c7f6824 | mcp_server.py: stdlib MCP (JSON-RPC over stdio) as an API client with a revocable token; 7 read tools, 4 write tools that only create confirmations, no confirm tool; tests pass; checked end to end over stdio | Pass after 1 Claude fix (Codex could not run its tests; TextIO was imported from collections.abc, so the module would not import) |
-| S30a | 2026-11-29 | this commit | OpenClaw control: gplm agent <tool> runs one S30 MCP tool with plain-text output (no approve tool); stock-gplm OpenClaw skill limited to that command; install.ps1 copies the skill only, never edits openclaw.json; README; tests pass | Pass after 2 Claude fixes (Codex could not run its tests; gplm is not on PATH here, so the installer points the skill at windows\gplm.cmd) |
+| S30a | 2026-11-29 | ad3f7b1 | OpenClaw control: gplm agent <tool> runs one S30 MCP tool with plain-text output (no approve tool); stock-gplm OpenClaw skill limited to that command; install.ps1 copies the skill only, never edits openclaw.json; README; tests pass | Pass after 2 Claude fixes (Codex could not run its tests; gplm is not on PATH here, so the installer points the skill at windows\gplm.cmd) |
 | S31 | 2026-11-29 | 013f02b | Strategy store: create/edit write immutable versions to the writable home (shipped library untouched); an edit is a new Draft while the running version keeps running; look-ahead (negative lag, forward functions) and missing exits rejected with the field named; API create/edit audited and idempotent; 4 tests pass | Pass after 1 Claude fix (history_of now lists the new immutable versions; S05 test updated to the S31 rule that edits do not replace the running version) |
+| S32 | 2026-11-29 | this commit | universe.py: Nifty 200 default from the saved NSE constituent file (200 symbols, 21 Nov 2026) or a saved copy, never invented; per-stock overrides with actor/reason in the app home, previewed then applied from the next day; strategy scope only narrows; Oracle watchlist text generator; tests pass | Pass (no fixes; Claude ran the tests Codex could not and checked the real Nifty 200 file) |
 
 ## Next session
 
-S32
+S33
 
 ## Open issues
 
