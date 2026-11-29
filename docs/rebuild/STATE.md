@@ -62,18 +62,19 @@
 | S35 | 2026-11-29 | 2233355 | 173 passed | Accepted (no fix needed) |
 | S36 | 2026-11-29 | 1ead543 | 368 passed (with S36b) | Accepted (fix: restored pre-S36 screener API, see S36b) |
 | S36b | 2026-11-29 | 1ead543 | 368 passed | Accepted after 2nd pass (fixes: pivot names clashed with r2; duplicate DSL names now refused; turns green = cross) |
-| S37 | 2026-11-29 | 7b43a92 | 373 passed | Accepted (fixes: ledger lookup tolerant of store doubles; S28 test double extended). Open: live notifier must honour the per-strategy alert switch (wire in S42) |
+| S37 | 2026-11-29 | 7b43a92 | 373 passed | Accepted (fixes: ledger lookup tolerant of store doubles; S28 test double extended). Alert switch honoured by the API worker (_push_enabled); S42 test proves it |
 | S37c | 2026-11-29 | ba68fbc | 387 passed | Accepted (fixes: readiness grid uses the NSE holiday calendar, not weekdays; S29 test runs the deferred api restart) |
 | S37b | 2026-11-29 | c4907c4 | 381 passed | Accepted (no fix needed) |
 | S37a | 2026-11-29 | bd9bd91 | 376 passed | Accepted (no fix needed) |
 | S38 | 2026-11-29 | 27e3080 | 393 passed; local gradlew assembleDebug assembleRelease OK (JDK 21) | Accepted (Claude added gradle-wrapper.jar; secret scan skips build output; CI uses runner SDK, cea68c7) |
 | S39 | 2026-11-29 | d9edba2 | 395 passed; gradlew testDebugUnitTest (4) + assembleDebug OK | Accepted (fix: S37c test double gains devices()). QR scan added in S40 |
 | S40 | 2026-11-29 | 2bbf4d2 | 401 passed; gradlew testDebugUnitTest (8) + assembleDebug OK | Accepted (no fix needed; resumed once after Codex usage limit) |
-| S41 | 2026-11-29 | this commit | 405 passed; gradlew testDebugUnitTest (14) + assembleDebug OK | Accepted (no fix needed) |
+| S41 | 2026-11-29 | 30e0829 | 405 passed; gradlew testDebugUnitTest (14) + assembleDebug OK | Accepted (no fix needed) |
+| S42 | 2026-11-29 | this commit | 410 passed; gradlew testDebugUnitTest (19) + assembleDebug OK | Accepted (no fix needed; pushes come only from the owner's ntfy on Oracle, no FCM) |
 
 ## Next session
 
-S42
+S43
 
 ## Open issues
 

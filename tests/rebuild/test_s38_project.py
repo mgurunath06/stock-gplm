@@ -72,6 +72,9 @@ def test_manifest_has_exact_permissions_and_cleartext_is_off() -> None:
     assert permissions == {
         "android.permission.INTERNET",
         "android.permission.POST_NOTIFICATIONS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
     }
     config = read("android/app/src/main/res/xml/network_security_config.xml")
     assert 'cleartextTrafficPermitted="false"' in config

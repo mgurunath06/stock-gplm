@@ -1,7 +1,11 @@
 package com.jaitralabs.stockgplm
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -28,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -78,19 +84,33 @@ class MainActivity : ComponentActivity() {
     private lateinit var tokenStore: SecureTokenStore
     private lateinit var pcStore: PairedPcStore
     private val pairingApi = PairingApi()
+    private var deepLinkSymbol by mutableStateOf<String?>(null)
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tokenStore = SecureTokenStore(this)
         pcStore = PairedPcStore(this)
+        deepLinkSymbol = intent.stockSymbol()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         if (tokenStore.load() != null && pcStore.api() != null) {
             BackgroundRefreshScheduler.schedule(this)
+            NtfySubscriber.start(this)
+            NtfyPollScheduler.schedule(this)
         }
         setContent {
             StockGplmTheme {
                 var paired by remember { mutableStateOf(tokenStore.load() != null) }
                 if (paired) {
-                    AppShell(pcStore.api().orEmpty()) {
+                    AppShell(pcStore.api().orEmpty(), deepLinkSymbol) {
+                        NtfySubscriber.stop(this)
+                        NtfyPollScheduler.cancel(this)
                         tokenStore.clear()
                         pcStore.clear()
                         paired = false
@@ -104,6 +124,8 @@ class MainActivity : ComponentActivity() {
                                         tokenStore.save(token)
                                         pcStore.saveApi(payload.api)
                                         BackgroundRefreshScheduler.schedule(this@MainActivity)
+                                        NtfySubscriber.start(this@MainActivity)
+                                        NtfyPollScheduler.schedule(this@MainActivity)
                                         paired = true
                                     },
                                     onFailure = { report(it.message ?: "Pairing failed") },
@@ -115,6 +137,18 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        deepLinkSymbol = intent.stockSymbol()
+    }
+
+    private fun Intent?.stockSymbol(): String? = this?.data
+        ?.takeIf { it.scheme == "stockgplm" && it.host == "stock" }
+        ?.lastPathSegment
+        ?.takeIf(String::isNotBlank)
+        ?.uppercase()
 }
 
 @Composable
@@ -214,12 +248,18 @@ private fun PairScreen(onPair: (PairingPayload, String, (String) -> Unit) -> Uni
 }
 
 @Composable
-private fun AppShell(pairedPc: String, onUnpair: () -> Unit) {
+private fun AppShell(pairedPc: String, initialStockSymbol: String?, onUnpair: () -> Unit) {
     val context = LocalContext.current
     val repository = remember(context) { StockGplmRuntime.repository(context) }
-    var selectedIndex by remember { mutableIntStateOf(0) }
-    var stockRoute by remember { mutableStateOf<String?>(null) }
+    var selectedIndex by remember { mutableIntStateOf(if (initialStockSymbol == null) 0 else AppTab.Stocks.ordinal) }
+    var stockRoute by remember { mutableStateOf(initialStockSymbol?.let { "stock/$it" }) }
     val tabs = AppTab.entries
+    LaunchedEffect(initialStockSymbol) {
+        if (initialStockSymbol != null) {
+            stockRoute = "stock/$initialStockSymbol"
+            selectedIndex = AppTab.Stocks.ordinal
+        }
+    }
     Scaffold(
         containerColor = Background,
         bottomBar = {
@@ -281,6 +321,7 @@ private fun SettingsScreen(pairedPc: String, onUnpair: () -> Unit, modifier: Mod
                 Text(pairedPc.ifBlank { "Stock GPLM PC" })
                 Text("The device token is encrypted by a non-exportable Android Keystore key.", color = TextMuted)
                 Button(modifier = Modifier.sizeIn(minHeight = 44.dp), onClick = onUnpair) { Text("Unpair") }
+                NtfySettingsCard(LocalContext.current)
             }
         }
     }
