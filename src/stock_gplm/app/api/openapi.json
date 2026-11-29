@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM API", "version": "1.2.0"},
+  "info": {"title": "Stock GPLM API", "version": "1.3.0"},
   "servers": [{"url": "http://127.0.0.1:8766"}],
   "components": {
     "securitySchemes": {
@@ -30,6 +30,13 @@
         "confirmation_id": {"type": "string"}, "action": {"type": "string"}, "args": {"type": "object"},
         "requested_by": {"type": "string"}, "created": {"type": "string", "format": "date-time"},
         "expires": {"type": "string", "format": "date-time"}
+      }},
+      "Recommendation": {"type": "object", "required": ["strategy_id", "version", "source_stage", "badge", "target_state", "reasons", "evidence"], "properties": {
+        "strategy_id": {"type": "string"}, "version": {"type": "integer", "minimum": 1},
+        "source_stage": {"enum": ["Draft", "Backtested", "Shadow", "Active", "Paused", "Retired"]},
+        "badge": {"enum": ["Promote", "Keep", "Pause", "Retire"]},
+        "target_state": {"type": ["string", "null"]},
+        "reasons": {"type": "array", "items": {"type": "string"}}, "evidence": {"type": "object"}
       }}
     }
   },
@@ -68,6 +75,11 @@
     ], "responses": {"200": {"description": "SSE stream", "content": {"text/event-stream": {"schema": {"type": "string"}}}}, "400": {"description": "Invalid sequence"}}}},
     "/api/v1/csrf": {"get": {"summary": "Issue a CSRF token for this authenticated device session", "responses": {"200": {"description": "CSRF token"}}}},
     "/api/v1/confirmations": {"get": {"summary": "List unexpired pending confirmations", "responses": {"200": {"description": "Pending confirmations"}}}},
+    "/api/v1/recommendations": {"get": {"summary": "One evidence-based lifecycle badge per strategy", "responses": {"200": {"description": "Recommendations", "content": {"application/json": {"schema": {"type": "object", "required": ["recommendations"], "properties": {"recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}}}}}}, "401": {"description": "Unknown or revoked token"}}}},
+    "/api/v1/recommendations/{id}/apply": {"post": {"summary": "Request confirmation to apply a lifecycle recommendation", "parameters": [
+      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
+    ], "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Recommendation does not change state"}, "404": {"description": "No recommendation"}}}},
     "/api/v1/confirmations/{id}/confirm": {"post": {"summary": "Execute one pending confirmation", "parameters": [
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}

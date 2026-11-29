@@ -58,11 +58,12 @@
 | S31 | 2026-11-29 | 013f02b | Strategy store: create/edit write immutable versions to the writable home (shipped library untouched); an edit is a new Draft while the running version keeps running; look-ahead (negative lag, forward functions) and missing exits rejected with the field named; API create/edit audited and idempotent; 4 tests pass | Pass after 1 Claude fix (history_of now lists the new immutable versions; S05 test updated to the S31 rule that edits do not replace the running version) |
 | S32 | 2026-11-29 | 7d7bcf2 | 156 passed | Accepted |
 | S33 | 2026-11-29 | 136f260 | 162 passed | Accepted (no fix needed) |
-| S34 | 2026-11-29 | this commit | 165 passed | Accepted (fix: failed units are retried on rerun) |
+| S34 | 2026-11-29 | 25c8be5 | 165 passed | Accepted (fix: failed units are retried on rerun) |
+| S35 | 2026-11-29 | this commit | 173 passed | Accepted (no fix needed) |
 
 ## Next session
 
-S35
+S36
 
 ## Open issues
 

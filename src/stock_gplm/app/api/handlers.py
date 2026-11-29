@@ -16,7 +16,9 @@ from zoneinfo import ZoneInfo
 
 from ..drift import alerts_muted, approve_recovery
 from ..eventlog import Event, EventLog
+from ..gate_stats import CampaignLedger
 from ..live_lab import strategy_transition_response
+from ..recommend import Recommendation, recommend_all
 from ..strategy_library import StrategyConfigError, StrategyLibrary
 from .auth import TokenStore
 
@@ -30,6 +32,7 @@ _STRATEGY_STATE_PATH = re.compile(r"^/api/v1/strategies/([^/]+)/state$")
 _SIGNAL_ACTION_PATH = re.compile(r"^/api/v1/signals/([^/]+)/(took|skip)$")
 _DRIFT_APPROVAL_PATH = re.compile(r"^/api/v1/drift/([^/]+)/([^/]+)/approve-recovery$")
 _PROCESS_ACTION_PATH = re.compile(r"^/api/v1/processes/([^/]+)/(restart|stop|start)$")
+_RECOMMENDATION_APPLY_PATH = re.compile(r"^/api/v1/recommendations/([^/]+)/apply$")
 _CONFIRM_PATH = re.compile(r"^/api/v1/confirmations/([^/]+)/confirm$")
 _CONFIRM_TTL = timedelta(minutes=2)
 
@@ -46,6 +49,7 @@ class ApiContext:
     public_base_url: str = "http://127.0.0.1:8766"
     allowed_origins: tuple[str, ...] = ()
     csrf_tokens: dict[str, str] = field(default_factory=dict)
+    recommendation_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None
 
 
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -119,6 +123,8 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return stock(context, match.group(1))
     if path == "/api/v1/strategies":
         return strategies(context)
+    if path == "/api/v1/recommendations":
+        return recommendations(context)
     match = _STRATEGY_PATH.fullmatch(path)
     if match:
         return strategy_versions(context, unquote(match.group(1)))
@@ -234,6 +240,12 @@ def strategy_versions(context: ApiContext, strategy_id: str) -> Response:
             "definition": strategy.doc,
         })
     return _json(200, {"id": strategy_id, "versions": rows})
+
+
+def recommendations(context: ApiContext) -> Response:
+    """List pure recommendations; reading them never mutates lifecycle state."""
+
+    return _json(200, {"recommendations": [item.as_dict() for item in _current_recommendations(context)]})
 
 
 def processes(context: ApiContext) -> Response:
@@ -374,13 +386,35 @@ def _handle_write(
             if match:
                 action = "process_control"
                 args = {"name": unquote(match.group(1)), "command": match.group(2)}
+            match = _RECOMMENDATION_APPLY_PATH.fullmatch(path)
+            if match:
+                strategy_id = unquote(match.group(1))
+                item = next((row for row in _current_recommendations(context)
+                             if row.strategy_id == strategy_id), None)
+                if item is None:
+                    response = _json(404, {"error": f"no recommendation for strategy {strategy_id}"})
+                    _audit(context, device_id, "apply_recommendation", {"strategy_id": strategy_id},
+                           "rejected", response)
+                    action = None
+                elif item.target_state is None:
+                    response = _json(400, {"error": f"{item.badge} does not change strategy state"})
+                    _audit(context, device_id, "apply_recommendation", {"strategy_id": strategy_id},
+                           "rejected", response)
+                    action = None
+                else:
+                    action = "apply_recommendation"
+                    args = {"strategy_id": item.strategy_id, "version": item.version,
+                            "badge": item.badge, "target_state": item.target_state,
+                            "reasons": list(item.reasons)}
             if action is None:
                 read_only = path in {"/api/v1/health", "/api/v1/signals", "/api/v1/processes",
-                                     "/api/v1/why", "/api/v1/events"} or bool(_STOCK_PATH.fullmatch(path)) \
+                                     "/api/v1/why", "/api/v1/events", "/api/v1/recommendations"} \
+                    or bool(_STOCK_PATH.fullmatch(path)) \
                     or bool(_STRATEGY_PATH.fullmatch(path))
-                response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
-                            else _json(404, {"error": "not_found"}))
-                _audit(context, device_id, "unknown_write", {"path": path}, "rejected", response)
+                if not _RECOMMENDATION_APPLY_PATH.fullmatch(path):
+                    response = (_json(405, {"error": "method_not_allowed"}, {"Allow": "GET"}) if read_only
+                                else _json(404, {"error": "not_found"}))
+                    _audit(context, device_id, "unknown_write", {"path": path}, "rejected", response)
             else:
                 response = _request_confirmation(context, device_id, action, args)
 
@@ -531,11 +565,95 @@ def _execute_confirmation(context: ApiContext, action: str, args: Mapping[str, A
             name = str(args["name"])
             snapshot = getattr(context.supervisor_client, command)(name)
             return _json(200, {"ok": True, "status": snapshot})
+        if action == "apply_recommendation":
+            effective = _now(context).astimezone(IST).replace(second=0, microsecond=0) + timedelta(minutes=1)
+            record = context.strategy_library.transition(
+                str(args["strategy_id"]),
+                str(args["target_state"]),
+                effective_from_bar=effective.isoformat(timespec="minutes"),
+                actor="recommender",
+                reason="; ".join(str(item) for item in args.get("reasons", ())),
+                version=int(args["version"]),
+            )
+            return _json(200, {"ok": True, "recommendation": args.get("badge"),
+                               "transition": record.as_dict()})
     except (KeyError, PermissionError, ValueError, StrategyConfigError) as exc:
         return _json(400, {"ok": False, "error": str(exc)})
     except Exception as exc:  # the supervisor client exposes a RuntimeError subclass
         return _json(503, {"ok": False, "error": str(exc)})
     return _json(400, {"ok": False, "error": "unknown confirmation action"})
+
+
+def _current_recommendations(context: ApiContext) -> list[Recommendation]:
+    source = (context.recommendation_provider() if context.recommendation_provider is not None
+              else _recorded_recommendation_evidence(context))
+    return recommend_all(source)
+
+
+def _recorded_recommendation_evidence(context: ApiContext) -> list[dict[str, Any]]:
+    """Join the immutable gate ledger with paper/drift events for API reads."""
+
+    inventory = context.strategy_library.load(record=False)
+    ledger = CampaignLedger(context.strategy_library.writable.parent)
+    gate_rows = ledger.rows()
+    verdicts = ledger.verdicts()
+    events = context.event_log.tail(0)
+    evidence: list[dict[str, Any]] = []
+    for strategy_id, strategy in sorted(inventory.strategies.items()):
+        matched = [row for row in gate_rows
+                   if str(row.get("strategy_id")) == strategy_id
+                   and int(row.get("version", 0)) == strategy.version
+                   and str(row.get("sha", "")) == strategy.sha256]
+        metrics = [row.get("metrics") for row in matched if isinstance(row.get("metrics"), Mapping)]
+        counts = [int(row.get("trade_count", 0)) for row in metrics]
+        total = sum(counts)
+        weighted = sum(float(row.get("average_net_r", 0.0)) * count
+                       for row, count in zip(metrics, counts, strict=True))
+        factors = [float(row["profit_factor"]) for row in metrics if row.get("profit_factor") is not None]
+        outcomes: list[Mapping[str, Any]] = []
+        parity: bool | None = None
+        for event in events:
+            payload = _inner(event)
+            if not isinstance(payload, Mapping):
+                continue
+            same = (str(payload.get("strategy_id", payload.get("strategy", ""))) == strategy_id
+                    and str(payload.get("strategy_version", payload.get("version", ""))) == str(strategy.version))
+            if event.kind == "outcome" and same:
+                outcomes.append(payload)
+            if event.kind == "note" and same and payload.get("record_type") in {"parity", "parity_status"}:
+                parity = bool(payload.get("ok", payload.get("equal", False)))
+        sessions = {str(row.get("entry_time", row.get("exit_time", "")))[:10]
+                    for row in outcomes if row.get("entry_time") or row.get("exit_time")}
+        muted = alerts_muted(context.event_log, strategy_id, str(strategy.version))
+        paper_average = _average(outcomes, "r_multiple")
+        if paper_average is None:
+            paper_average = _average(outcomes, "net_return_pct")
+        evidence.append({
+            "strategy_id": strategy_id,
+            "version": strategy.version,
+            "state": strategy.state,
+            "gate_complete": bool(matched),
+            "bh_verdict": bool(matched) and all(verdicts.get(_ledger_key(row), False) for row in matched),
+            "economic_verdict": bool(matched) and all(
+                bool((row.get("economic_gate") or {}).get("passed", False)) for row in metrics
+            ),
+            "trade_count": total,
+            "average_net_r": None if not total else weighted / total,
+            "profit_factor": min(factors) if factors else None,
+            "paper_trades": len(outcomes),
+            "paper_sessions": len(sessions),
+            "daily_replay_equal": parity,
+            "paper_inside_expected_range": (not muted) if len(outcomes) >= 20 else None,
+            "drift_alerts_muted": muted,
+            "paper_average_net_r": paper_average,
+        })
+    return evidence
+
+
+def _ledger_key(row: Mapping[str, Any]) -> str:
+    from ..gate_stats import ledger_identity
+
+    return ledger_identity(row)
 
 
 def _audit(
