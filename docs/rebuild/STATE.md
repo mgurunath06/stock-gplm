@@ -18,11 +18,12 @@
 
 | Session | Date | Commit | Result | Claude review verdict |
 | --- | --- | --- | --- | --- |
-| S01 | 2026-11-29 | not created (`.git` read-only) | Documentation complete: 12 corrections applied; PLAN/SESSIONS moved; 58 cards created. Branch and commit blocked | Pending |
+| S01 | 2026-11-29 | 5c88ca9 | Documentation complete: 12 corrections applied; PLAN/SESSIONS moved; 58 cards created | Pass after 2 fixes (status line placement; "Alerts" state renamed "Active") |
+| S02 | 2026-11-29 | this commit | SPECS frozen: 14 named specifications and every later card reference recorded | Pass after 1 fix (shorts, roll-out order, processes and transports added) |
 
 ## Next session
 
-S02 — Specs freeze.
+S03 — CI.
 
 ## Open issues
 
