@@ -79,11 +79,12 @@
 | S48 | 2026-11-29 | b630607 | 432 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted (no fix needed; resumed once after Codex usage limit). Phases 0-4 coded |
 | S48x | 2026-11-29 | 693ed84 | 436 passed; S29 expiry test 20/20 | Accepted (engine runs 1d/1w/1mo with old-lab parity test; flaky ids fixed; reason required on recommendation apply) |
 | S49 | 2026-11-29 | d4dc74c | 439 passed | Accepted (coded ahead; nothing started). Rollback PowerShell test skipped on Linux CI (fixed in S50 commit). Check old-lab process matching on the first real rollback |
-| S50 | 2026-11-29 | this commit | 446 passed | Accepted (missing data fails; owner checks never auto-pass) |
+| S50 | 2026-11-29 | 319edb7 | 446 passed | Accepted (missing data fails; owner checks never auto-pass) |
+| S56 | 2026-11-29 | this commit | 452 passed | Accepted (coded ahead; proposals only, no transition calls; not scheduled) |
 
 ## Next session
 
-S51. S51-S55 wait for G5; S56-S58 are coded ahead.
+S51-S55 wait for G5; S57-S58 coded ahead.
 
 ## Open issues
 
