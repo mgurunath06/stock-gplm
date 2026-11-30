@@ -316,13 +316,22 @@ def token_map(rows: Iterable[Mapping[str, str]]) -> dict[str, int]:
     return out
 
 
+def all_eq_symbols(rows: Iterable[Mapping[str, str]]) -> list[str]:
+    """Every plain NSE cash-equity symbol (EQ series: no '-BE', '-SM' etc. suffix)."""
+    out = [r["tradingsymbol"] for r in rows
+           if r.get("exchange") == "NSE" and r.get("segment") == "NSE" and r.get("instrument_type") == "EQ"
+           and "-" not in r.get("tradingsymbol", "")]
+    return sorted(set(out))
+
+
 def download(cfg: Mapping[str, Any], kite: Kite, symbols: Sequence[str] | None = None,
-             end: date | None = None, log: Callable[[str], None] = print) -> dict[str, Any]:
+             end: date | None = None, log: Callable[[str], None] = print, all_eq: bool = False) -> dict[str, Any]:
     root = Path(cfg["data_root"])
     start = date.fromisoformat(str(cfg["start"]))
     end = end or (datetime.now(IST).date() - timedelta(days=1))
-    tokens = token_map(kite.instruments("NSE"))
-    names = universe(cfg, symbols)
+    rows = kite.instruments("NSE")
+    tokens = token_map(rows)
+    names = all_eq_symbols(rows) if all_eq else universe(cfg, symbols)
     missing = [s for s in names if s not in tokens]
     if missing:
         log(f"not found on Kite NSE (skipped): {', '.join(missing)}")
@@ -367,6 +376,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--start", help="first date YYYY-MM-DD (default 2015-01-01)")
     ap.add_argument("--end", help="last date YYYY-MM-DD (default yesterday)")
     ap.add_argument("--data-root")
+    ap.add_argument("--universe-file", help="NSE index list CSV (Symbol column) instead of Nifty 200")
+    ap.add_argument("--all-eq", action="store_true", help="every plain NSE EQ symbol on Kite")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
     cfg = dict(DEFAULTS)
@@ -374,6 +385,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         cfg["start"] = args.start
     if args.data_root:
         cfg["data_root"] = args.data_root
+    if args.universe_file:
+        cfg["universe_file"] = args.universe_file
     if args.command == "login":
         login(cfg, open_browser=not args.no_browser)
         return 0
@@ -385,7 +398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         kite = Kite(api_key, load_token(Path(cfg["token_file"]), api_key))
         symbols = [s.strip() for s in args.symbols.split(",")] if args.symbols else None
         end = date.fromisoformat(args.end) if args.end else None
-        totals = download(cfg, kite, symbols, end, log=lambda m: print(m, flush=True))
+        totals = download(cfg, kite, symbols, end, log=lambda m: print(m, flush=True), all_eq=args.all_eq)
     except TokenExpired as exc:
         print(f"STOPPED: {exc}", file=sys.stderr)
         return 2
