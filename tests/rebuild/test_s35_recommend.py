@@ -108,7 +108,7 @@ def test_api_confirmation_applies_recommendation_with_history_and_audit(tmp_path
     auth = {"Authorization": "Bearer valid", "Idempotency-Key": "apply-fixture"}
 
     status, _headers, raw = handle({"method": "POST", "path": "/api/v1/recommendations/fixture/apply",
-                                    "headers": auth}, context)
+                                    "headers": auth, "body": {"reason": "owner accepts evidence"}}, context)
     assert status == 202
     confirmation = json.loads(raw)
     assert library.versions_of("fixture")[0].state == "Backtested"

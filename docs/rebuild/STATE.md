@@ -76,7 +76,8 @@
 | S45 | 2026-11-29 | 2cd9d56 | 423 passed; gradlew test (35) + assembleDebug + assembleRelease OK | Accepted (API still allows an omitted reason on recommendation apply for S35 compatibility; the phone requires one) |
 | S46 | 2026-11-29 | fd07b2d | 425 passed; gradlew test (40) + assembleDebug + assembleRelease OK | Accepted after 3 Claude compile fixes (internal weight import x2, missing OptIn for ModalBottomSheet, duplicate test fake) |
 | S47 | 2026-11-29 | 8486083 | 428 passed; gradlew test (46) + assembleDebug + assembleRelease OK | Accepted after 2 Claude compile fixes (ReadinessWire clash; duplicate test fake). test_s29 expiry test failed once then passed - timing-sensitive |
-| S48 | 2026-11-29 | this commit | 432 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted (no fix needed; resumed once after Codex usage limit). Phases 0-4 coded; S49 waits for the owner's gates |
+| S48 | 2026-11-29 | b630607 | 432 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted (no fix needed; resumed once after Codex usage limit). Phases 0-4 coded |
+| S48x | 2026-11-29 | this commit | 436 passed; S29 expiry test 20/20 | Accepted (engine runs 1d/1w/1mo from full daily history after NSE settlement with old-lab parity test; flake was confirmation ids starting with '-' parsed as a CLI option; reason required on recommendation apply) |
 
 ## Next session
 
@@ -87,7 +88,6 @@ S49
 - Do not restart the live lab until the owner promotes the owner-ema13x20 strategies to Active: live loads only Active strategies and none are Active yet.
 - Pre-existing, not from the rebuild: tests/test_m57_remediation.py::test_false_gp_advantage_is_gone_and_planted_edge_found fails on 766aae9 as well (GP search no longer selects the planted falling(close, 3) edge).
 - S12 parity still compares longs only; extend it to shorts after the S14 live-short implementation is reviewed.
-- The S25 engine process evaluates intraday timeframes (1m-60m) only; daily, weekly and monthly strategies still run only in the old live lab (compute_daily_signals). Move them into the engine before the S49 burn-in retires the old lab.
 
 ## Owner command results
 

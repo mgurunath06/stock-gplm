@@ -1176,8 +1176,10 @@ def _handle_write(
                     action = None
                 else:
                     owner_reason = str(body.get("reason", "")).strip()
-                    if "reason" in body and len(owner_reason) < 3:
+                    if len(owner_reason) < 3:
                         response = _json(400, {"error": "reason must be at least 3 characters"})
+                        _audit(context, device_id, "apply_recommendation",
+                               {"strategy_id": strategy_id, "reason": owner_reason}, "rejected", response)
                         action = None
                         item = None
                 if item is not None and item.target_state is not None:
@@ -1278,7 +1280,9 @@ def _record_signal_action(
 
 def _request_confirmation(context: ApiContext, device_id: str, action: str, args: Mapping[str, Any]) -> Response:
     now = _now(context)
-    confirmation_id = secrets.token_urlsafe(12)
+    # This ID is also a positional CLI argument. token_urlsafe() may begin
+    # with '-' and is then parsed as an option by ``gplm approve``.
+    confirmation_id = secrets.token_hex(12)
     action_token = secrets.token_urlsafe(32)
     record = {
         "confirmation_id": confirmation_id,
@@ -1287,6 +1291,9 @@ def _request_confirmation(context: ApiContext, device_id: str, action: str, args
         "requested_by": device_id,
         "created": _iso(now),
         "expires": _iso(now + _CONFIRM_TTL),
+        # Keep injected-clock precision internally. Public timestamps remain the
+        # stable seconds-resolution API contract, but expiry is elapsed >= 120 s.
+        "created_precise": now.isoformat(timespec="microseconds"),
         "action_token_hash": _token_hash(action_token),
     }
     response = _json(202, {key: record[key] for key in (
@@ -1315,7 +1322,7 @@ def pending_confirmations(context: ApiContext) -> list[dict[str, Any]]:
         confirmation_id = str(record["confirmation_id"])
         if _confirmation_finished(context, confirmation_id):
             continue
-        if now >= _parse_time(record["expires"]):
+        if _confirmation_expired(record, now):
             continue
         rows.append({key: record[key] for key in (
             "confirmation_id", "action", "args", "requested_by", "created", "expires"
@@ -1335,7 +1342,7 @@ def confirm_pending(context: ApiContext, confirmation_id: str, device_id: str) -
         response = _json(410, {"error": "confirmation_gone"})
         _audit(context, device_id, action, args, "rejected", response, confirmation_id=confirmation_id)
         return response
-    if _now(context) >= _parse_time(record["expires"]):
+    if _confirmation_expired(record, _now(context)):
         response = _json(410, {"error": "confirmation_expired"})
         _audit(context, device_id, action, args, "expired", response, confirmation_id=confirmation_id)
         return response
@@ -1595,6 +1602,13 @@ def _confirmation_finished(context: ApiContext, confirmation_id: str) -> bool:
         event.kind == "note" and event.payload.get("key") == f"confirmation-claim|{confirmation_id}"
         for event in context.event_log.tail(0)
     )
+
+
+def _confirmation_expired(record: Mapping[str, Any], now: datetime) -> bool:
+    """The injected context clock owns the explicit 120-second boundary."""
+
+    created = _parse_time(record.get("created_precise", record["created"]))
+    return now - created >= _CONFIRM_TTL
 
 
 def _valid_action_token(context: ApiContext, confirmation_id: str, token: str) -> bool:

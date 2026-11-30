@@ -150,7 +150,7 @@
     "/api/v1/recommendations/{id}/apply": {"post": {"summary": "Request confirmation to apply a lifecycle recommendation", "parameters": [
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"reason": {"type": "string", "minLength": 3}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Recommendation does not change state or a supplied reason is too short"}, "404": {"description": "No recommendation"}}}},
+    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string", "minLength": 3}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Recommendation does not change state or reason is missing or too short"}, "404": {"description": "No recommendation"}}}},
     "/api/v1/confirmations/{id}/confirm": {"post": {"summary": "Execute one pending confirmation", "parameters": [
       {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
       {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
