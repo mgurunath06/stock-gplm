@@ -13,6 +13,7 @@ from datetime import datetime, time
 import json
 from pathlib import Path
 import sqlite3
+import threading
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
@@ -73,10 +74,15 @@ class EventLog:
     def __init__(self, path: str | Path, *, busy_timeout_ms: int = 5_000) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # The API serves requests on several threads (ThreadingHTTPServer); one
+        # connection is shared and every public method holds this lock, so a
+        # multi-statement write is never interleaved with another thread's call.
+        self._lock = threading.RLock()
         self._connection = sqlite3.connect(
             self.path,
             timeout=busy_timeout_ms / 1_000,
             isolation_level=None,
+            check_same_thread=False,
         )
         self._connection.row_factory = sqlite3.Row
         self._connection.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
@@ -406,6 +412,26 @@ class EventLog:
     def _write_transaction(self) -> _Transaction:
         return _Transaction(self._connection)
 
+
+
+import inspect
+
+
+def _serialized(method: Any) -> Any:
+    import functools
+
+    @functools.wraps(method)
+    def locked(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
+for _name, _value in list(vars(EventLog).items()):
+    if inspect.isfunction(_value) and not _name.startswith("_"):
+        setattr(EventLog, _name, _serialized(_value))
+del _name, _value
 
 class _Transaction:
     def __init__(self, connection: sqlite3.Connection) -> None:

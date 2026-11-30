@@ -26,6 +26,7 @@ header{min-height:72px;border-bottom:1px solid var(--line);display:flex;align-it
     <section class="card timeline"><div class="head"><h2>Signal timeline</h2><span class="muted">Oldest → newest</span></div><div class="body track" id="timeline"></div></section>
   </div>
 </main>
+<script>(function(){try{var k='gplmApiToken',h=new URLSearchParams(location.hash.slice(1)),t=h.get('token');if(t){sessionStorage.setItem(k,t);history.replaceState(null,'',location.pathname+location.search);}if(!sessionStorage.getItem(k)){var p=window.prompt('Stock GPLM access token (from the PC; stays in this tab only)');if(p){sessionStorage.setItem(k,p.trim());}}}catch(e){}})();</script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);let bars=[],fires=[],plan=null,lastEvent=0,reloadTimer=null;

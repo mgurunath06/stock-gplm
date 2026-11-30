@@ -35,6 +35,7 @@ header{height:68px;border-bottom:1px solid var(--line);display:flex;align-items:
 </div>
 <aside class="drawer" id="detail" aria-label="Strategy detail"><div class="drawer-head"><div class="spacer"><h2 id="detailName">Strategy</h2><div class="muted mono" id="detailId"></div></div><button id="closeDetail" aria-label="Close strategy detail">Close</button></div><div class="drawer-body" id="detailBody"></div></aside>
 <div class="confirm" id="confirmDialog" role="dialog" aria-modal="true"><div class="card confirm-box"><h2>Confirm owner action</h2><p id="confirmText"></p><label for="reason">Reason</label><input id="reason" maxlength="300" placeholder="Required for the audit trail"><p class="expires" id="expires"></p><div class="confirm-actions"><button id="cancelConfirm">Cancel</button><button class="primary" id="requestConfirm">Request confirmation</button><button class="primary" id="finishConfirm" hidden>Confirm now</button></div></div></div>
+<script>(function(){try{var k='gplmApiToken',h=new URLSearchParams(location.hash.slice(1)),t=h.get('token');if(t){sessionStorage.setItem(k,t);history.replaceState(null,'',location.pathname+location.search);}if(!sessionStorage.getItem(k)){var p=window.prompt('Stock GPLM access token (from the PC; stays in this tab only)');if(p){sessionStorage.setItem(k,p.trim());}}}catch(e){}})();</script>
 <script>
 'use strict';
 const STATES=['Draft','Backtested','Shadow','Active','Paused','Retired'];

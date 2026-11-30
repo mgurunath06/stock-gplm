@@ -29,6 +29,7 @@ table{width:100%;border-collapse:collapse;min-width:780px}th{text-align:left;col
   <div class="message" id="message"></div>
 </div></main>
 <div class="confirm" id="confirmDialog" role="dialog" aria-modal="true" aria-labelledby="confirmTitle"><div class="card confirm-box"><h2 id="confirmTitle">Confirm process action</h2><p id="confirmText"></p><p class="expires" id="expires"></p><div class="confirm-actions"><button id="cancelConfirm">Cancel</button><button id="finishConfirm">Confirm now</button></div></div></div>
+<script>(function(){try{var k='gplmApiToken',h=new URLSearchParams(location.hash.slice(1)),t=h.get('token');if(t){sessionStorage.setItem(k,t);history.replaceState(null,'',location.pathname+location.search);}if(!sessionStorage.getItem(k)){var p=window.prompt('Stock GPLM access token (from the PC; stays in this tab only)');if(p){sessionStorage.setItem(k,p.trim());}}}catch(e){}})();</script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);let health=null,page=1,hasMore=false,csrf='',pending=null;

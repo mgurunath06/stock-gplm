@@ -27,6 +27,7 @@ header{min-height:72px;border-bottom:1px solid var(--line);display:flex;align-it
     <section class="card numbers"><div class="section-head"><h2>Today’s numbers</h2></div><div class="numbers-grid"><div class="mini"><span class="muted">Signals</span><b id="numSignals">0</b></div><div class="mini"><span class="muted">Paper trades</span><b id="numTrades">0</b></div><div class="mini"><span class="muted">Open</span><b id="numOpen">0</b></div><div class="mini"><span class="muted">Closed net R</span><b id="numR">0.00 R</b></div></div></section>
   </div><div class="message" id="message"></div>
 </main>
+<script>(function(){try{var k='gplmApiToken',h=new URLSearchParams(location.hash.slice(1)),t=h.get('token');if(t){sessionStorage.setItem(k,t);history.replaceState(null,'',location.pathname+location.search);}if(!sessionStorage.getItem(k)){var p=window.prompt('Stock GPLM access token (from the PC; stays in this tab only)');if(p){sessionStorage.setItem(k,p.trim());}}}catch(e){}})();</script>
 <script>
 'use strict';
 const $=id=>document.getElementById(id),TF=['5m','15m','30m','60m','1d','1w'];let snapshot=null,reloadTimer=null,lastEvent=0;

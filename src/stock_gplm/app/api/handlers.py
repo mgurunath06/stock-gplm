@@ -99,7 +99,10 @@ def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     device_id = _device_identity(headers, context.token_store)
     if action_token and confirmation_match and _valid_action_token(context, confirmation_match.group(1), action_token):
         device_id = "ntfy-action"
-    protected = path.startswith("/api/") or path.startswith("/app/")
+    # The /app/* pages are static HTML with no data in them; a browser cannot send a
+    # Bearer header when it navigates, so they load without one and every /api/ call
+    # they make still needs the token (owner, 30 Nov: the pages were unreachable).
+    protected = path.startswith("/api/")
     if protected and device_id is None:
         return _json(401, {"error": "unauthorized"}, {"WWW-Authenticate": "Bearer"})
     if protected and headers.get("origin") and not _origin_allowed(headers, context):
