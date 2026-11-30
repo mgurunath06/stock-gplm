@@ -401,79 +401,78 @@ def _simulate_grid(
                  else np.full(len(bars), str(settings.get("squareoff", "15:15")), dtype=object))
     long_overnight = bool(settings.get("long_overnight", True))
 
-    # Torch performs the event x plan predicates/reductions; assignment remains on
-    # NumPy so CPU and CUDA share exact gap/price semantics and serialize equally.
-    use_gpu = backend.is_gpu
-    torch = None
-    if use_gpu:
-        import torch as torch_module
-        torch = torch_module
-        dev = backend.torch_device
-        tsides = torch.as_tensor(sides, device=dev)
-        tentry = torch.as_tensor(entry, device=dev)
-        tstop = torch.as_tensor(current_stop, device=dev)
-        ttarget = torch.as_tensor(target, device=dev)
+    use_gpu = backend.is_gpu  # recorded only; the compacted loop runs on NumPy
+    # Rows (events) that start a trade at bar k, and the last bar any plan of a row enters.
+    start_rows: dict[int, set[int]] = {}
+    vr, vc = np.nonzero(valid)
+    for r, k0 in zip(vr.tolist(), entry_i[vr, vc].tolist()):
+        start_rows.setdefault(int(k0), set()).add(int(r))
+    last_entry = np.where(valid, entry_i, -1).max(axis=1)
+    live: set[int] = set()
     for k in range(len(bars)):
-        active |= valid & (entry_i == k)
-        if not active.any():
+        new_rows = start_rows.get(k)
+        if new_rows:
+            live.update(new_rows)
+        if not live:
             continue
-        same_day = (sides == -1) | (not long_overnight)
-        e_days = day[np.maximum(entry_i, 0)]
-        sq = active & same_day & ((day[k] != e_days) | (hm[k] >= squareoff[k]))
-        if sq.any():
-            px = np.where(day[k] == e_days, o[k], c[max(k - 1, 0)])
-            exit_price[sq], exit_i[sq], reason[sq], active[sq] = px[sq], k, "squareoff", False
-        if not active.any():
-            continue
-        if use_gpu and torch is not None:
-            ta = torch.as_tensor(active, device=dev)
-            hit = ta & torch.where(tsides > 0, torch.as_tensor(l[k], device=dev) <= tstop,
-                                   torch.as_tensor(h[k], device=dev) >= tstop)
-            hit_stop = hit.cpu().numpy()
-        else:
-            hit_stop = active & np.where(sides > 0, l[k] <= current_stop, h[k] >= current_stop)
-        if hit_stop.any():
-            px = np.where(sides > 0, np.minimum(o[k], current_stop), np.maximum(o[k], current_stop))
-            exit_price[hit_stop], exit_i[hit_stop], reason[hit_stop], active[hit_stop] = px[hit_stop], k, "stop", False
-        if not active.any():
-            continue
-        reverse = (ef[k] > es[k]) != (sides > 0)
-        predicates = {
-            "ema20": (c[k] - e20[k]) * sides < 0,
-            "reverse_cross": reverse,
-            "ema200_only": np.where(sides > 0, h[k] >= e200[max(k - 1, 0)], l[k] <= e200[max(k - 1, 0)]),
-            "rr": np.where(sides > 0, h[k] >= target, l[k] <= target),
-            "owner": np.where(owner_target,
-                np.where(sides > 0, h[k] >= e200[max(k - 1, 0)], l[k] <= e200[max(k - 1, 0)]),
-                (c[k] - e20[k]) * sides < 0),
-        }
-        for kind, pred in predicates.items():
-            hit = active & (plan_exit == kind) & pred
-            if not hit.any():
-                continue
-            if kind == "rr":
-                px = np.where(sides > 0, np.maximum(o[k], target), np.minimum(o[k], target))
-            elif kind in {"ema20", "reverse_cross"}:
-                px = np.full(shape, c[k])
-            elif kind == "owner":
-                ep = e200[max(k - 1, 0)]
-                target_px = np.where(sides > 0, np.maximum(o[k], ep), np.minimum(o[k], ep))
-                px = np.where(owner_target, target_px, c[k])
-            else:
-                ep = e200[max(k - 1, 0)]
-                px = np.where(sides > 0, np.maximum(o[k], ep), np.minimum(o[k], ep))
-            px = np.broadcast_to(px, shape)
-            exit_price[hit], exit_i[hit], reason[hit], active[hit] = px[hit], k, kind, False
-        trail_mask = active & (plan_exit == "atr_trail")
-        if trail_mask.any():
-            best = np.where(trail_mask, np.where(sides > 0, np.maximum(best, h[k]), np.minimum(best, l[k])), best)
-            proposed = np.where(sides > 0, best - trail_mult * atr[k], best + trail_mult * atr[k])
-            current_stop = np.where(trail_mask, np.where(sides > 0, np.maximum(current_stop, proposed), np.minimum(current_stop, proposed)), current_stop)
-            if use_gpu and torch is not None:
-                tstop = torch.as_tensor(current_stop, device=dev)
-        timed = active & ((k - entry_i) >= max_bars)
-        if timed.any():
-            exit_price[timed], exit_i[timed], reason[timed], active[timed] = c[k], k, "max_bars", False
+        R = np.fromiter(sorted(live), dtype=np.int64)
+        sd = sides[R]
+        ei = entry_i[R]
+        A = active[R] | (valid[R] & (ei == k))
+        ex_px, ex_i, ex_rs = exit_price[R], exit_i[R], reason[R]
+        cs, bst, tgt, ot = current_stop[R], best[R], target[R], owner_target[R]
+        sub_shape = A.shape
+        if A.any():
+            same_day = (sd == -1) | (not long_overnight)
+            e_days = day[np.maximum(ei, 0)]
+            sq = A & same_day & ((day[k] != e_days) | (hm[k] >= squareoff[k]))
+            if sq.any():
+                px = np.broadcast_to(np.where(day[k] == e_days, o[k], c[max(k - 1, 0)]), sub_shape)
+                ex_px[sq], ex_i[sq], ex_rs[sq], A[sq] = px[sq], k, "squareoff", False
+        if A.any():
+            hit_stop = A & np.where(sd > 0, l[k] <= cs, h[k] >= cs)
+            if hit_stop.any():
+                px = np.where(sd > 0, np.minimum(o[k], cs), np.maximum(o[k], cs))
+                ex_px[hit_stop], ex_i[hit_stop], ex_rs[hit_stop], A[hit_stop] = px[hit_stop], k, "stop", False
+        if A.any():
+            reverse = (ef[k] > es[k]) != (sd > 0)
+            ep = e200[max(k - 1, 0)]
+            predicates = {
+                "ema20": (c[k] - e20[k]) * sd < 0,
+                "reverse_cross": reverse,
+                "ema200_only": np.where(sd > 0, h[k] >= ep, l[k] <= ep),
+                "rr": np.where(sd > 0, h[k] >= tgt, l[k] <= tgt),
+                "owner": np.where(ot, np.where(sd > 0, h[k] >= ep, l[k] <= ep), (c[k] - e20[k]) * sd < 0),
+            }
+            for kind, pred in predicates.items():
+                hit = A & (plan_exit == kind) & pred
+                if not hit.any():
+                    continue
+                if kind == "rr":
+                    px = np.where(sd > 0, np.maximum(o[k], tgt), np.minimum(o[k], tgt))
+                elif kind in {"ema20", "reverse_cross"}:
+                    px = np.full(sub_shape, c[k])
+                elif kind == "owner":
+                    target_px = np.where(sd > 0, np.maximum(o[k], ep), np.minimum(o[k], ep))
+                    px = np.where(ot, target_px, c[k])
+                else:
+                    px = np.where(sd > 0, np.maximum(o[k], ep), np.minimum(o[k], ep))
+                px = np.broadcast_to(px, sub_shape)
+                ex_px[hit], ex_i[hit], ex_rs[hit], A[hit] = px[hit], k, kind, False
+        if A.any():
+            trail_mask = A & (plan_exit == "atr_trail")
+            if trail_mask.any():
+                bst = np.where(trail_mask, np.where(sd > 0, np.maximum(bst, h[k]), np.minimum(bst, l[k])), bst)
+                proposed = np.where(sd > 0, bst - trail_mult * atr[k], bst + trail_mult * atr[k])
+                cs = np.where(trail_mask, np.where(sd > 0, np.maximum(cs, proposed), np.minimum(cs, proposed)), cs)
+            timed = A & ((k - ei) >= max_bars)
+            if timed.any():
+                ex_px[timed], ex_i[timed], ex_rs[timed], A[timed] = c[k], k, "max_bars", False
+        exit_price[R], exit_i[R], reason[R] = ex_px, ex_i, ex_rs
+        active[R], current_stop[R], best[R] = A, cs, bst
+        finished = R[~A.any(axis=1) & (last_entry[R] <= k)]
+        if len(finished):
+            live.difference_update(finished.tolist())
     done = exit_i >= 0
     overnight = np.zeros(shape, dtype=bool)
     overnight[done] = day[exit_i[done]] != day[entry_i[done]]
