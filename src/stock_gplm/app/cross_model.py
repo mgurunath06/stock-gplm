@@ -64,18 +64,25 @@ def _file_lock(path: Path, stale_seconds: float) -> Iterable[None]:
             os.write(fd, f"{os.getpid()} {time.time()}\n".encode())
             os.close(fd)
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError):
+            # Windows raises PermissionError while another process is deleting the lock.
             try:
                 if time.time() - path.stat().st_mtime > stale_seconds:
                     path.unlink(missing_ok=True)
                     continue
-            except FileNotFoundError:
+            except (FileNotFoundError, PermissionError):
+                time.sleep(0.1)
                 continue
             time.sleep(0.1)
     try:
         yield
     finally:
-        path.unlink(missing_ok=True)
+        for _ in range(50):
+            try:
+                path.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                time.sleep(0.1)
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> dict[str, Any]:
