@@ -181,12 +181,12 @@ def test_no_daily_shorts_and_no_late_short_entry():
 
 def test_date_split_embargo_and_no_shared_symbol_date():
     cfg = config()
-    cfg["split"] = {"minute_cutoff": "2026-08-13", "daily_cutoff": "2023-12-31", "embargo_sessions": 1}
-    rows = pd.DataFrame({"symbol": ["A"] * 4, "signal": pd.to_datetime(["2026-08-13", "2026-08-14", "2026-08-17", "2026-08-18"])})
+    cfg["split"] = {"development_end": "2023-12-31", "test_start": "2024-01-01", "embargo_sessions": 1}
+    rows = pd.DataFrame({"symbol": ["A"] * 4, "signal": pd.to_datetime(["2023-12-29", "2024-01-01", "2024-01-02", "2024-01-03"])})
     dev, embargo, test = cross_model.split_by_date(rows, "15m", cfg)
-    assert dev.signal.dt.date.astype(str).tolist() == ["2026-08-13"]
-    assert embargo.signal.dt.date.astype(str).tolist() == ["2026-08-14"]
-    assert test.signal.dt.date.astype(str).tolist() == ["2026-08-17", "2026-08-18"]
+    assert dev.signal.dt.date.astype(str).tolist() == ["2023-12-29"]
+    assert embargo.signal.dt.date.astype(str).tolist() == ["2024-01-01"]
+    assert test.signal.dt.date.astype(str).tolist() == ["2024-01-02", "2024-01-03"]
     assert not set(zip(dev.symbol, dev.signal.dt.date)) & set(zip(test.symbol, test.signal.dt.date))
 
 
@@ -194,9 +194,11 @@ def test_resume_skips_finished_unit(tmp_path):
     cfg = config(tmp_path)
     cache = tmp_path / "cache"
     cache.mkdir()
-    out = cache / "RELIANCE__15m.csv.gz"
-    out.write_bytes(b"complete")
-    out.with_suffix(out.suffix + ".done.json").write_text("{}", encoding="utf-8")
+    paths = cross_model.compact_paths(cache, "RELIANCE", "15m")
+    paths["events"].write_bytes(b"complete")
+    paths["outcomes"].write_bytes(b"complete")
+    paths["plans"].write_text("{}", encoding="utf-8")
+    paths["done"].write_text("{}", encoding="utf-8")
     got = cross_model.build_unit("RELIANCE", "15m", cfg, str(cache), "cpu")
     assert got["status"] == "skipped"
 
@@ -211,7 +213,8 @@ def test_tiny_end_to_end_cli_writes_owner_outputs(tmp_path, monkeypatch):
     pytest.importorskip("lightgbm")
     cfg = config(tmp_path)
     cfg["timeframes"] = ["15m"]
-    cfg["split"]["minute_cutoff"] = "2026-01-20"
+    cfg["split"]["development_end"] = "2026-01-20"
+    cfg["split"]["test_start"] = "2026-01-21"
     cfg["model"]["cv_folds"] = 2
     cfg["model"]["min_dev_trades"] = 2
     cfg["model"]["take_threshold_quantiles"] = [0.5]
@@ -219,13 +222,14 @@ def test_tiny_end_to_end_cli_writes_owner_outputs(tmp_path, monkeypatch):
     cfg["model"]["lightgbm"].update(n_estimators=4, min_child_samples=1, num_leaves=3)
     cfg["statistics"]["bootstrap_samples"] = 10
     dates = pd.bdate_range("2026-01-02", periods=20)
+    toy_plans = cross_model.expand_plans(cfg)[:2]
     rows = []
     for n, day in enumerate(dates):
-        for plan, bump in (("p1", .2), ("p2", -.1)):
+        for plan, bump in ((toy_plans[0], .2), (toy_plans[1], -.1)):
             rows.append({"symbol": "RELIANCE", "timeframe": "15m", "signal": pd.Timestamp(day) + pd.offsets.Hour(10),
-                         "side": 1, "plan_id": plan, "net_r": np.sin(n) * .1 + bump,
+                         "side": 1, "plan_id": plan["plan_id"], "net_r": np.sin(n) * .1 + bump,
                          "dist_e13_atr": n / 10, "e200_ahead_atr": 1.0, "exit_type": "ema20",
-                         "stop_type": "atr", "timeframe_minutes": 15})
+                         "stop_type": "atr", "timeframe_minutes": 15, "event_kind": "cross"})
     frame = pd.DataFrame(rows)
     cfg_path = tmp_path / "cross-model.json"
     cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
@@ -233,7 +237,9 @@ def test_tiny_end_to_end_cli_writes_owner_outputs(tmp_path, monkeypatch):
     def fake_build(symbol, tf, passed_cfg, cache_dir, device):
         path = Path(cache_dir)
         path.mkdir(parents=True, exist_ok=True)
-        frame.to_csv(path / f"{symbol}__{tf}.csv.gz", index=False, compression="gzip")
+        events = frame[frame.plan_id == toy_plans[0]["plan_id"]].drop(columns=["plan_id", "net_r", "exit_type", "stop_type"])
+        matrix = frame.pivot(index="signal", columns="plan_id", values="net_r").reindex(columns=[p["plan_id"] for p in toy_plans]).to_numpy()
+        cross_model.write_compact_unit(path, symbol, tf, events.reset_index(drop=True), toy_plans, matrix)
         return {"symbol": symbol, "timeframe": tf, "status": "complete"}
 
     monkeypatch.setattr(cross_model, "build_unit", fake_build)

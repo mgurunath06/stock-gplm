@@ -3,30 +3,31 @@
 Program: `src/stock_gplm/app/cross_model.py`. Configuration: `config/research/cross_model.json`.
 
 This is an owner-run research tool. It finds which signal-bar conditions, entry, exit and stop combinations work for
-EMA13 x EMA20 crosses pooled across stocks and timeframes. It only reads published Shoonya files, writes derived
+EMA13 x EMA20 crosses pooled across stocks and timeframes. Kite adjusted NSE minute candles are the default and sole
+research price source; Shoonya can be selected only for a separate cross-reference run. The program writes derived
 checkpoints and reports, and never changes raw data or a live strategy. Codex/Claude write and smoke-test the program;
 the owner runs it on real data.
 
 ## Owner commands
 
-Run the small real-data smoke unit first (the owner runs this, not an agent):
+Build phase 1 (owner/Claude real-data run, never an agent coding session):
 
 ```powershell
 cd H:\Guru\Learning\StockGLPM\app
 $env:PYTHONPATH='src'
-.venv\Scripts\python.exe -m stock_gplm.app.cross_model --symbols RELIANCE --tf 15m --limit-units 1 --workers 1 --device auto --run-id s59-smoke
+.venv\Scripts\python.exe -m stock_gplm.app.cross_model --source kite --universe nifty200 --tf 3m,5m,15m,30m,60m,1d --workers 24 --device auto --build-only --run-id s60-phase1
 ```
 
-Then run the complete build and model:
+After phase 1 completes, run phase 2 from the same config-hash cache:
 
 ```powershell
 $env:PYTHONPATH='src'
-.venv\Scripts\python.exe -m stock_gplm.app.cross_model --universe nifty200 --tf 3m,5m,15m,30m,60m,1d --workers 24 --device auto --run-id s59-full
+.venv\Scripts\python.exe -m stock_gplm.app.cross_model --source kite --universe nifty200 --tf 3m,5m,15m,30m,60m,1d --workers 24 --device auto --model-only --run-id s60-phase2
 ```
 
 Repeat the same command to resume. Completed stock/timeframe units are skipped. `--build-only` stops after candle,
 event, feature and plan-outcome checkpoints. `--model-only` reads an already completed cache and performs only phase 2.
-Use `--samples N` to change the random-entry repetitions (default 1000), `--quiet` to suppress live progress,
+Use `--source shoonya` only for an intentionally separate cross-reference. Use `--samples N` to change the random-entry repetitions (default 1000), `--quiet` to suppress live progress,
 `--symbols A,B` to override the universe, and `--config path` for another compatible configuration.
 
 The full Nifty 200 grid is large: runtime is expected to be hours rather than minutes and depends mostly on minute
@@ -36,10 +37,16 @@ running more workers than memory and storage can sustain; 24 is an owner-selecte
 ## Data and causal event construction
 
 - Universes are `nifty100`, `nifty200`, `nifty500`, `total`, or an explicit symbol list.
-- Minute lanes are resampled from published (`.done`) Shoonya minute files with the same 09:15 session alignment and
-  incomplete-candle rules as `cross_lab`. Daily uses the full adjusted history returned by `cross_lab.load_daily`.
-- Every EMA13 x EMA20 cross is an event. Minute longs may hold overnight. Minute shorts must enter no later than 14:45
-  and square off at 15:15. Daily shorts are excluded.
+- Kite windows are read only from `data/raw/kite-minute/NSE/<SYMBOL>/`; manifest SHA-256 values are verified, input is
+  bounded, missing minutes are never filled, and daily bars are derived from the same Kite minutes. Shoonya is never
+  mixed into a Kite run.
+- Before 3 August 2026 continuous trading ends at 15:30. From 3 August through 4 December F&O stocks end at 15:15
+  because of the NSE closing auction; from 7 December they end at 15:30 again. The configured schedule drives
+  resampling completeness, short last-entry (45-minute buffer by default), and square-off (15-minute buffer). An
+  optional F&O constituent file supplies membership; otherwise a day ending at 15:14 is inferred and recorded.
+- The last continuous run after a greater-than-60-calendar-day gap wins, and optional listing dates apply a second
+  lower bound. Non-reverting one-minute moves over 20% are flagged, not deleted. `data_quality.csv` records source
+  coverage, early-ending days, guards and spikes per symbol.
 - Features are calculated at the signal close using bars no later than that close. They include EMA/ATR distances,
   owner swing risk, chop counts, ADX and DI, RSI, MACD histogram, slopes, VWAP, Bollinger width, ATR%, volume, time,
   gap, higher/daily trends, timeframe and liquidity/slippage bucket.
@@ -47,7 +54,9 @@ running more workers than memory and storage can sustain; 24 is an owner-selecte
 
 Phase 1 runs one process per symbol/timeframe unit. Each unit is written atomically below
 `state/cross_model/cache/<config-hash>/`. `--device auto` uses CUDA when the installed torch build can execute a CUDA
-operation and otherwise uses NumPy. `--device gpu` fails before work starts if CUDA is unusable.
+operation and otherwise uses NumPy. Each unit has one compressed event/features table and one memory-mappable float32
+events-by-plans outcome matrix; phase 2 reads only the eight development-selected plans per side and streams one
+timeframe at a time. `--device gpu` fails before work starts if CUDA is unusable.
 
 ## Plan grid
 
@@ -62,9 +71,13 @@ Every valid cross is simulated under every expanded plan. `max_bars` is set sepa
 
 ## Split, model and statistical controls
 
-Minute development ends on 2026-08-13; daily development ends on 2023-12-31. The next observed session is embargoed,
-and test begins after it. A symbol-date cannot occur in both sets. Inside development, LightGBM predictions and plan/
+One cutoff applies to every timeframe: development ends on 2023-12-31, the first observed session from 2024-01-01 is
+embargoed, and test follows it. A symbol-date cannot occur in both sets. Inside development, LightGBM predictions and plan/
 take-threshold selection use expanding chronological folds grouped by date. Test is evaluated only after those choices.
+
+Regime inputs use NIFTY 50 from the same Kite folder: signal-timeframe close versus EMA20/EMA200, previous-close daily
+close versus EMA20/EMA200, previous-close 20-day realised-volatility percentile, and the day's change so far. Values
+are aligned no later than the stock signal bar.
 
 The run ledger records each plan, fold model and take threshold tried. A depth-3-or-less decision tree distils the
 development predictions into a readable condition and reports how much development-CV edge it retains. Final test
@@ -75,7 +88,9 @@ size is the number of distinct symbol-dates.
 ## Configuration fields
 
 - `contract`: schema identifier; must be `stock-gplm.cross-model.v1`.
-- `data_roots`: ordered Shoonya minute roots used by `cross_lab.load_minutes`.
+- `kite_minute_root`: primary adjusted Kite minute root. `data_roots` remain for explicit `--source shoonya` runs.
+- `fo_stocks_path`, `session_schedule`, and session buffer fields: date/stock-aware continuous-session controls.
+- `listing_dates`, `symbol_reuse_gap_days`, `spike_threshold`, `spike_revert_minutes`: data-quality guards and flags.
 - `daily_root`, `corporate_actions_root`: inputs to the adjusted daily loader.
 - `cache_root`, `out_root`: derived checkpoint and report destinations.
 - `universes`: universe name to constituent CSV mapping.
@@ -87,7 +102,7 @@ size is the number of distinct symbol-dates.
 - `random_entry_pool_multiplier`: deterministic non-cross candidate events built per side for the final random-entry null.
 - `session.short_last_entry`, `session.squareoff`: cash-short time controls.
 - `max_bars`: per-timeframe time stop plus a fallback.
-- `split.minute_cutoff`, `split.daily_cutoff`, `split.embargo_sessions`: date split policy.
+- `split.development_end`, `split.test_start`, `split.embargo_sessions`: shared date split policy.
 - `costs`: `cross_lab.round_trip_costs` source and documented fallbacks.
 - `base_slippage_bps`: slippage already included by the base costs, replaced by the event bucket.
 - `liquidity_buckets`: descending traded-value thresholds, names and per-side slippage bps.
@@ -108,3 +123,5 @@ with the same-plan all-cross baseline. Treat distinct symbol-dates as the effect
 The per-stock section calls out RELIANCE separately. `summary.json` has full metrics and feature importance,
 `rules.csv` is the flat rule table, `ledger.csv` is the complete tried-configuration ledger, and `progress.log` is the
 resumable execution trail.
+
+The historical universe is survivorship-biased: today's configured index constituent list is applied to past years.

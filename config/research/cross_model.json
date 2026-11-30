@@ -4,6 +4,17 @@
     "../data/raw/shoonya/NSE/minute",
     "../data/raw/shoonya-minute/NSE"
   ],
+  "kite_minute_root": "../data/raw/kite-minute/NSE",
+  "fo_stocks_path": null,
+  "listing_dates": {},
+  "symbol_reuse_gap_days": 60,
+  "spike_threshold": 0.2,
+  "spike_revert_minutes": 5,
+  "session_schedule": [
+    {"from_date": "1900-01-01", "fo_stocks_continuous_end": "15:30", "others_continuous_end": "15:30"},
+    {"from_date": "2026-08-03", "fo_stocks_continuous_end": "15:15", "others_continuous_end": "15:30"},
+    {"from_date": "2026-12-07", "fo_stocks_continuous_end": "15:30", "others_continuous_end": "15:30"}
+  ],
   "daily_root": "../data/raw/shoonya/NSE",
   "corporate_actions_root": "../data/reference/corporate-actions",
   "cache_root": "../state/cross_model/cache",
@@ -22,7 +33,9 @@
   "random_entry_pool_multiplier": 2,
   "session": {
     "short_last_entry": "14:45",
-    "squareoff": "15:15"
+    "squareoff": "15:15",
+    "squareoff_buffer_minutes": 15,
+    "short_last_entry_buffer_minutes": 45
   },
   "max_bars": {
     "3m": 250,
@@ -34,8 +47,8 @@
     "default": 100
   },
   "split": {
-    "minute_cutoff": "2026-08-13",
-    "daily_cutoff": "2023-12-31",
+    "development_end": "2023-12-31",
+    "test_start": "2024-01-01",
     "embargo_sessions": 1
   },
   "costs": {
@@ -70,7 +83,8 @@
     "bb_width", "atr_pct", "vol_ratio", "minute_of_day", "gap_pct", "htf_trend", "daily_trend",
     "d_close_e20", "d_close_e50", "d_close_e200", "d_e20_e50", "d_e50_e200", "d_e20_rising",
     "d_e13_e20", "d_ret20", "d_di_adx20", "d_close_e50_e200", "d_close_e20_rising",
-    "timeframe_minutes", "liquidity_bucket_code", "slippage_bps"
+    "nifty_tf_close_e20", "nifty_tf_close_e200", "nifty_daily_close_e20", "nifty_daily_close_e200",
+    "nifty_vol20_pct", "nifty_day_change", "timeframe_minutes", "liquidity_bucket_code", "slippage_bps"
   ],
   "model": {
     "seed": 59,
@@ -79,6 +93,8 @@
     "take_threshold_quantiles": [0.5, 0.6, 0.7, 0.8, 0.9],
     "rule_tree_depth": 3,
     "rule_tree_min_leaf": 20,
+    "top_plans_per_lane": 8,
+    "read_chunk_rows": 250000,
     "lightgbm": {
       "n_estimators": 180,
       "learning_rate": 0.04,

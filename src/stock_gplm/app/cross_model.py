@@ -25,7 +25,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-from . import cross_lab
+from . import cross_lab, minute_sources
 from .compute import Backend, resolve
 from .gate_stats import benjamini_hochberg, hypothesis_seed
 
@@ -152,6 +152,8 @@ def event_features(
     tf_minutes: int,
     daily: pd.DataFrame | None,
     cfg: Mapping[str, Any],
+    market_bars: pd.DataFrame | None = None,
+    market_daily: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Causal bar features and every EMA13x20 cross (one row per side event)."""
     dstates = cross_lab.daily_states(daily if daily is not None else pd.DataFrame(), minutes)
@@ -178,6 +180,7 @@ def event_features(
     bucket_order = {str(item["name"]): i for i, item in enumerate(reversed(cfg["liquidity_buckets"]))}
     feat["liquidity_bucket_code"] = liquidity.map(bucket_order).astype(float)
     feat["slippage_bps"] = slip
+    feat = add_market_features(feat, bars, market_bars, market_daily, tf_minutes)
     events = feat.loc[crossed].copy()
     events.insert(0, "side", side[crossed.to_numpy()])
     events.insert(0, "i", np.flatnonzero(crossed.to_numpy()))
@@ -189,6 +192,45 @@ def event_features(
         events[col] = np.where(events.side.eq(1), events[col], 100 - events[col])
     events["timeframe_minutes"] = tf_minutes
     return feat, events.reset_index(drop=True)
+
+
+def add_market_features(feat: pd.DataFrame, bars: pd.DataFrame, market_bars: pd.DataFrame | None,
+                        market_daily: pd.DataFrame | None, tf_minutes: int) -> pd.DataFrame:
+    """Attach causal NIFTY 50 regime values at each stock signal bar."""
+    out = feat.copy()
+    names = ("nifty_tf_close_e20", "nifty_tf_close_e200", "nifty_daily_close_e20",
+             "nifty_daily_close_e200", "nifty_vol20_pct", "nifty_day_change")
+    for name in names:
+        out[name] = np.nan
+    if market_bars is not None and len(market_bars):
+        nc = market_bars.close.astype(float)
+        same_tf = pd.DataFrame(index=market_bars.index)
+        same_tf["nifty_tf_close_e20"] = nc / nc.ewm(span=20, adjust=False).mean() - 1
+        same_tf["nifty_tf_close_e200"] = nc / nc.ewm(span=200, adjust=False).mean() - 1
+        first = market_bars.open.groupby(market_bars.index.normalize()).transform("first")
+        same_tf["nifty_day_change"] = nc / first - 1
+        same_tf["_source_ts"] = market_bars.index
+        aligned = same_tf.reindex(bars.index, method="ffill")
+        # Never carry a value from a later timestamp or a prior intraday session.
+        if tf_minutes < cross_lab.SESSION_MINUTES:
+            same_day = pd.DatetimeIndex(aligned["_source_ts"]).normalize() == bars.index.normalize()
+            aligned.loc[~same_day, [x for x in same_tf if x != "_source_ts"]] = np.nan
+        for name in (x for x in same_tf if x != "_source_ts"):
+            out[name] = aligned[name].to_numpy()
+    if market_daily is not None and len(market_daily):
+        daily_close = market_daily.close.astype(float)
+        prior = daily_close.shift(1)
+        d = pd.DataFrame(index=market_daily.index)
+        d["nifty_daily_close_e20"] = prior / daily_close.ewm(span=20, adjust=False).mean().shift(1) - 1
+        d["nifty_daily_close_e200"] = prior / daily_close.ewm(span=200, adjust=False).mean().shift(1) - 1
+        vol = daily_close.pct_change().rolling(20, min_periods=5).std().shift(1)
+        d["nifty_vol20_pct"] = vol.expanding(min_periods=5).rank(pct=True)
+        key = bars.index.normalize()
+        aligned_daily = d.reindex(key, method="ffill")
+        aligned_daily.index = bars.index
+        for name in d:
+            out[name] = aligned_daily[name].to_numpy()
+    return out
 
 
 def eligible_events(events: pd.DataFrame, tf: str) -> pd.DataFrame:
@@ -205,6 +247,8 @@ def random_entry_events(
     up = (feat.ef > feat.es).to_numpy(bool)
     crossed = np.r_[False, up[1:] != up[:-1]]
     hm = np.array([x.strftime("%H:%M") for x in bars.index])
+    short_limit = (bars["_short_last_entry"].astype(str).to_numpy() if "_short_last_entry" in bars
+                   else np.full(len(bars), str(cfg["session"].get("short_last_entry", "14:45")), dtype=object))
     day = bars.index.normalize().to_numpy()
     rng = np.random.default_rng(hypothesis_seed(seed_key))
     picked: list[pd.DataFrame] = []
@@ -217,7 +261,7 @@ def random_entry_events(
         if side == 1:
             candidates = candidates[up[candidates]]
         else:
-            ok = (~up[candidates]) & (hm[candidates] <= str(cfg["session"]["short_last_entry"]))
+            ok = (~up[candidates]) & (hm[candidates] <= short_limit[candidates])
             ok &= day[candidates + 1] == day[candidates]
             candidates = candidates[ok]
         wanted = multiplier * int(crosses.side.eq(side).sum())
@@ -267,7 +311,8 @@ def _entry_indices(
     up = ef > es
     days = bars.index.normalize().to_numpy()
     hm = np.array([x.strftime("%H:%M") for x in bars.index])
-    last_short = str(settings["short_last_entry"])
+    last_short = (bars["_short_last_entry"].astype(str).to_numpy() if "_short_last_entry" in bars
+                  else np.full(len(bars), str(settings.get("short_last_entry", "14:45")), dtype=object))
     for e, (_, row) in enumerate(events.iterrows()):
         i, side = int(row.i), int(row.side)
         for p, plan in enumerate(plans):
@@ -276,7 +321,7 @@ def _entry_indices(
                 q = -1
                 max_wait = int(settings.get("pullback_max_wait", 400))
                 for k in range(i + 1, min(len(bars) - 1, i + 1 + max_wait)):
-                    if up[k] != up[i] or (side == -1 and (days[k] != days[i] or hm[k] > last_short)):
+                    if up[k] != up[i] or (side == -1 and (days[k] != days[i] or hm[k] > last_short[k])):
                         break
                     if (side == 1 and l[k] <= e13[k] and c[k] > e13[k]) or (side == -1 and h[k] >= e13[k] and c[k] < e13[k]):
                         q = k
@@ -284,7 +329,7 @@ def _entry_indices(
             if q < 0 or q + 1 >= len(bars):
                 continue
             ei = q + 1
-            if side == -1 and (days[ei] != days[q] or hm[q] > last_short or hm[ei] > last_short):
+            if side == -1 and (days[ei] != days[q] or hm[q] > last_short[q] or hm[ei] > last_short[ei]):
                 continue
             out[e, p] = ei
     return out
@@ -352,7 +397,8 @@ def _simulate_grid(
     current_stop = stop.copy()
     day = bars.index.normalize().to_numpy()
     hm = np.array([x.strftime("%H:%M") for x in bars.index])
-    squareoff = str(settings["squareoff"])
+    squareoff = (bars["_squareoff"].astype(str).to_numpy() if "_squareoff" in bars
+                 else np.full(len(bars), str(settings.get("squareoff", "15:15")), dtype=object))
     long_overnight = bool(settings.get("long_overnight", True))
 
     # Torch performs the event x plan predicates/reductions; assignment remains on
@@ -373,7 +419,7 @@ def _simulate_grid(
             continue
         same_day = (sides == -1) | (not long_overnight)
         e_days = day[np.maximum(entry_i, 0)]
-        sq = active & same_day & ((day[k] != e_days) | (hm[k] >= squareoff))
+        sq = active & same_day & ((day[k] != e_days) | (hm[k] >= squareoff[k]))
         if sq.any():
             px = np.where(day[k] == e_days, o[k], c[max(k - 1, 0)])
             exit_price[sq], exit_i[sq], reason[sq], active[sq] = px[sq], k, "squareoff", False
@@ -475,14 +521,54 @@ def outcomes_frame(events: pd.DataFrame, plans: Sequence[Mapping[str, Any]], sim
     return pd.DataFrame(rows)
 
 
+def compact_paths(cache_dir: Path, symbol: str, tf: str) -> dict[str, Path]:
+    prefix = cache_dir / f"{symbol}__{tf}"
+    return {"events": prefix.with_suffix(".events.csv.gz"), "outcomes": prefix.with_suffix(".outcomes.npy"),
+            "plans": prefix.with_suffix(".plans.json"), "done": prefix.with_suffix(".done.json")}
+
+
+def write_compact_unit(cache_dir: Path, symbol: str, tf: str, events: pd.DataFrame,
+                       plans: Sequence[Mapping[str, Any]], outcomes: np.ndarray) -> dict[str, Path]:
+    """Atomically store one event row plus one float32 outcome per plan."""
+    if outcomes.shape != (len(events), len(plans)):
+        raise ValueError("compact outcome matrix shape does not match events x plans")
+    paths = compact_paths(cache_dir, symbol, tf)
+    _atomic_csv_gz(paths["events"], events)
+    tmp = paths["outcomes"].with_name(paths["outcomes"].name + ".tmp")
+    with tmp.open("wb") as handle:
+        np.save(handle, np.asarray(outcomes, dtype=np.float32), allow_pickle=False)
+    tmp.replace(paths["outcomes"])
+    _atomic_json(paths["plans"], {"plan_ids": [str(x["plan_id"]) for x in plans]})
+    return paths
+
+
+def read_compact_unit(events_path: Path, plan_ids: Sequence[str] | None = None) -> pd.DataFrame:
+    stem = str(events_path)[:-len(".events.csv.gz")]
+    outcome_path, plans_path = Path(stem + ".outcomes.npy"), Path(stem + ".plans.json")
+    events = pd.read_csv(events_path, low_memory=False)
+    stored = json.loads(plans_path.read_text(encoding="utf-8"))["plan_ids"]
+    wanted = list(stored if plan_ids is None else plan_ids)
+    indices = [stored.index(x) for x in wanted if x in stored]
+    matrix = np.load(outcome_path, mmap_mode="r", allow_pickle=False)
+    pieces: list[pd.DataFrame] = []
+    for plan_id, col in zip([x for x in wanted if x in stored], indices, strict=True):
+        part = events.copy()
+        part["plan_id"] = plan_id
+        part["net_r"] = np.asarray(matrix[:, col], dtype=np.float32)
+        pieces.append(part)
+    return pd.concat(pieces, ignore_index=True) if pieces else events.iloc[0:0].copy()
+
+
 def split_by_date(frame: pd.DataFrame, tf: str, cfg: Mapping[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     dates = pd.to_datetime(frame.signal).dt.normalize()
-    cutoff = pd.Timestamp(cfg["split"]["daily_cutoff" if tf == "1d" else "minute_cutoff"])
+    split = cfg["split"]
+    cutoff = pd.Timestamp(split.get("development_end", split.get("daily_cutoff" if tf == "1d" else "minute_cutoff", "2023-12-31")))
+    test_start = pd.Timestamp(split["test_start"]) if "test_start" in split else cutoff + pd.Timedelta("1D")
     dev = frame[dates <= cutoff].copy()
-    after = sorted(d for d in dates[dates > cutoff].unique())
+    after = sorted(d for d in dates[dates >= test_start].unique())
     embargo_dates = set(after[:int(cfg["split"].get("embargo_sessions", 1))])
     embargo = frame[dates.isin(embargo_dates)].copy()
-    test = frame[(dates > cutoff) & ~dates.isin(embargo_dates)].copy()
+    test = frame[(dates >= test_start) & ~dates.isin(embargo_dates)].copy()
     dev_keys = set(zip(dev.symbol, pd.to_datetime(dev.signal).dt.normalize())) if len(dev) else set()
     test_keys = set(zip(test.symbol, pd.to_datetime(test.signal).dt.normalize())) if len(test) else set()
     if dev_keys & test_keys:
@@ -676,8 +762,9 @@ def _bin_reports(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int, samples: int) -> dict[str, Any]:
-    files = sorted(cache_dir.glob("*.csv.gz"))
-    if not files:
+    compact_files = sorted(cache_dir.glob("*.events.csv.gz"))
+    legacy_files = sorted(p for p in cache_dir.glob("*.csv.gz") if not p.name.endswith(".events.csv.gz"))
+    if not compact_files and not legacy_files:
         raise RuntimeError(f"no completed phase-1 units in {cache_dir}")
     top_k = int(cfg["model"].get("top_plans_per_lane", 8))
     chunk = int(cfg["model"].get("read_chunk_rows", 250_000))
@@ -696,14 +783,33 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
                 part["event_kind"] = "cross"
             yield part
 
+    plan_lookup = {p["plan_id"]: p for p in expand_plans(cfg)}
+
     for tf in cfg["timeframes"]:
-        tf_files = [p for p in files if p.name.endswith(f"__{tf}.csv.gz")]
-        if not tf_files:
+        tf_compact = [p for p in compact_files if p.name.endswith(f"__{tf}.events.csv.gz")]
+        tf_legacy = [p for p in legacy_files if p.name.endswith(f"__{tf}.csv.gz")]
+        if not tf_compact and not tf_legacy:
             continue
-        cutoff = pd.Timestamp(cfg["split"]["daily_cutoff" if tf == "1d" else "minute_cutoff"])
+        split = cfg["split"]
+        cutoff = pd.Timestamp(split.get("development_end", split.get("daily_cutoff" if tf == "1d" else "minute_cutoff", "2023-12-31")))
         # Pass 1: per side x plan development sums over cross events only (no test dates).
         sums: dict[tuple[int, str], list[float]] = {}
-        for p in tf_files:
+        for p in tf_compact:
+            events = pd.read_csv(p, low_memory=False)
+            mask = ((events.event_kind == "cross").to_numpy() &
+                    (pd.to_datetime(events.signal).dt.normalize() <= cutoff).to_numpy())
+            stored = json.loads(Path(str(p)[:-len(".events.csv.gz")] + ".plans.json").read_text(encoding="utf-8"))["plan_ids"]
+            matrix = np.load(Path(str(p)[:-len(".events.csv.gz")] + ".outcomes.npy"), mmap_mode="r", allow_pickle=False)
+            sides = events.side.to_numpy(int)
+            for col, plan in enumerate(stored):
+                values = np.asarray(matrix[:, col], dtype=np.float32)
+                for side in (1, -1):
+                    take = mask & (sides == side) & np.isfinite(values)
+                    if take.any():
+                        acc = sums.setdefault((side, str(plan)), [0.0, 0])
+                        acc[0] += float(values[take].sum(dtype=np.float64))
+                        acc[1] += int(take.sum())
+        for p in tf_legacy:
             for part in _reader(p):
                 part = part[(part.event_kind == "cross") & part.net_r.notna()]
                 dev = part[pd.to_datetime(part.signal).dt.normalize() <= cutoff]
@@ -725,7 +831,16 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
             continue
         # Pass 2: load only the kept plans (cross and random rows), floats as float32.
         parts: list[pd.DataFrame] = []
-        for p in tf_files:
+        for p in tf_compact:
+            part = read_compact_unit(p, sorted(wanted))
+            part = part[((part.side == 1) & part.plan_id.isin(keep[1])) | ((part.side == -1) & part.plan_id.isin(keep[-1]))]
+            for col, key in (("entry_type", "entry"), ("exit_type", "exit"), ("stop_type", "stop")):
+                part[col] = part.plan_id.map(lambda x: plan_lookup[str(x)][key])
+            if not part.empty:
+                floats = part.select_dtypes(include="float64").columns
+                part[floats] = part[floats].astype("float32")
+                parts.append(part)
+        for p in tf_legacy:
             for part in _reader(p):
                 part = part[part.plan_id.isin(wanted)]
                 part = part[((part.side == 1) & part.plan_id.isin(keep[1])) | ((part.side == -1) & part.plan_id.isin(keep[-1]))]
@@ -802,6 +917,7 @@ def write_report(path: Path, summary: Mapping[str, Any], data: pd.DataFrame) -> 
             marker = " **RELIANCE**" if row.symbol == "RELIANCE" else ""
             lines.append(f"- {row.timeframe} {row.symbol}{marker}: {int(row['count'])} outcomes, mean {row['mean']:+.4f} R")
     lines += ["", "## Caveats", "", "- Crosses and nearby timeframes overlap; effective sample size is therefore reported as distinct symbol-dates.",
+              "- Survivorship caveat: today's configured index constituent list is applied to all historical years.",
               "- The random baseline is deterministic and frequency matched within the same side/timeframe/plan candidate pool.",
               "- Costs include the configured intraday/delivery schedule and the event's liquidity/slippage bucket.",
               "- This is research output, not a live strategy or investment recommendation.", ""]
@@ -813,25 +929,46 @@ def _daily_bars(symbol: str, cfg: Mapping[str, Any]) -> pd.DataFrame:
 
 
 def build_unit(symbol: str, tf: str, cfg: Mapping[str, Any], cache_dir: str, device: str) -> dict[str, Any]:
-    out = Path(cache_dir) / f"{symbol}__{tf}.csv.gz"
-    done = out.with_suffix(out.suffix + ".done.json")
-    if out.exists() and done.exists():
-        return {"symbol": symbol, "timeframe": tf, "status": "skipped", "path": str(out)}
-    roots = [_path(x) for x in cfg["data_roots"]]
+    paths = compact_paths(Path(cache_dir), symbol, tf)
+    legacy = Path(cache_dir) / f"{symbol}__{tf}.csv.gz"
+    legacy_done = legacy.with_suffix(legacy.suffix + ".done.json")
+    if ((paths["events"].exists() and paths["outcomes"].exists() and paths["plans"].exists() and paths["done"].exists())
+            or (legacy.exists() and legacy_done.exists())):
+        return {"symbol": symbol, "timeframe": tf, "status": "skipped", "path": str(paths["events"])}
+    source = str(cfg.get("_source", "kite"))
     minute_cache = Path(cache_dir) / "minute"
     with _file_lock(minute_cache / f"{symbol}.lock", float(cfg.get("cache_lock_stale_seconds", 7200))):
-        minutes, info = cross_lab.load_minutes(symbol, roots, minute_cache)
-    daily = _daily_bars(symbol, cfg)
+        minutes, info = minute_sources.load_minutes(symbol, source, cfg, minute_cache)
+    _atomic_json(Path(cache_dir) / "quality" / f"{symbol}.json", info)
+    if symbol == "NIFTY 50":
+        market_minutes, market_info = minutes, info
+    else:
+        with _file_lock(minute_cache / "NIFTY_50.lock", float(cfg.get("cache_lock_stale_seconds", 7200))):
+            market_minutes, market_info = minute_sources.load_minutes("NIFTY 50", source, cfg, minute_cache)
+        _atomic_json(Path(cache_dir) / "quality" / "NIFTY_50.json", market_info)
+    daily = (minute_sources.daily_from_minutes(minutes, symbol, cfg, inferred_dates=info.get("inferred_fo_dates", []))
+             if source == "kite" else _daily_bars(symbol, cfg))
+    market_daily = (minute_sources.daily_from_minutes(market_minutes, "NIFTY 50", cfg,
+                                                      inferred_dates=market_info.get("inferred_fo_dates", []))
+                    if source == "kite" else _daily_bars("NIFTY 50", cfg))
     if tf == "1d":
         bars, tm, feature_minutes = daily, cross_lab.SESSION_MINUTES, pd.DataFrame(columns=minutes.columns)
+        market_bars = market_daily
     else:
         tm, feature_minutes = cross_lab.tf_minutes(tf), minutes
-        bars = cross_lab.resample(minutes, tm)
+        inferred = info.get("inferred_fo_dates", [])
+        market_inferred = market_info.get("inferred_fo_dates", [])
+        bars = (minute_sources.resample(minutes, tm, symbol, cfg, inferred_dates=inferred)
+                if source == "kite" else cross_lab.resample(minutes, tm))
+        market_bars = (minute_sources.resample(market_minutes, tm, "NIFTY 50", cfg, inferred_dates=market_inferred)
+                       if source == "kite" else cross_lab.resample(market_minutes, tm))
     if len(bars) < int(cfg["minimum_bars"]):
-        _atomic_json(done, {"status": "empty", "bars": len(bars), "source": info})
-        _atomic_csv_gz(out, pd.DataFrame())
+        plans = expand_plans(cfg)
+        empty_events = pd.DataFrame(columns=["symbol", "timeframe", "signal", "side", "event_kind"])
+        write_compact_unit(Path(cache_dir), symbol, tf, empty_events, plans, np.empty((0, len(plans)), np.float32))
+        _atomic_json(paths["done"], {"status": "empty", "bars": len(bars), "source": info})
         return {"symbol": symbol, "timeframe": tf, "status": "empty", "bars": len(bars)}
-    feat, events = event_features(bars, feature_minutes, tm, daily, cfg)
+    feat, events = event_features(bars, feature_minutes, tm, daily, cfg, market_bars, market_daily)
     events = eligible_events(events, tf)
     plans = expand_plans(cfg)
     settings = {**cfg["session"], "long_overnight": cfg["long_overnight"], "pullback_max_wait": cfg["pullback_max_wait"],
@@ -841,18 +978,25 @@ def build_unit(symbol: str, tf: str, cfg: Mapping[str, Any], cache_dir: str, dev
     with lock:
         backend = resolve(device)
         sim = _simulate_grid(bars, feat, events, plans, settings, cross_lab.round_trip_costs(cfg), backend=backend)
-        result = outcomes_frame(events, plans, sim, symbol, tf)
-        result["event_kind"] = "cross"
+        event_rows = events.copy()
+        event_rows.insert(0, "timeframe", tf)
+        event_rows.insert(0, "symbol", symbol)
+        event_rows["event_kind"] = "cross"
+        matrices = [sim.net_r]
         random_events = random_entry_events(bars, feat, events, tf, cfg, f"{symbol}:{tf}:random-entries")
         if len(random_events):
             random_sim = _simulate_grid(bars, feat, random_events, plans, settings, cross_lab.round_trip_costs(cfg), backend=backend)
-            random_result = outcomes_frame(random_events, plans, random_sim, symbol, tf)
-            random_result["event_kind"] = "random"
-            result = pd.concat([result, random_result], ignore_index=True)
-    _atomic_csv_gz(out, result)
-    _atomic_json(done, {"status": "complete", "bars": len(bars), "events": len(events), "outcomes": len(result),
+            random_rows = random_events.copy()
+            random_rows.insert(0, "timeframe", tf)
+            random_rows.insert(0, "symbol", symbol)
+            random_rows["event_kind"] = "random"
+            event_rows = pd.concat([event_rows, random_rows], ignore_index=True)
+            matrices.append(random_sim.net_r)
+    matrix = np.concatenate(matrices, axis=0).astype(np.float32, copy=False)
+    write_compact_unit(Path(cache_dir), symbol, tf, event_rows, plans, matrix)
+    _atomic_json(paths["done"], {"status": "complete", "bars": len(bars), "events": len(events), "outcomes": int(np.isfinite(matrix).sum()),
                         "source": info, "backend": backend_evidence(backend)})
-    return {"symbol": symbol, "timeframe": tf, "status": "complete", "events": len(events), "outcomes": len(result)}
+    return {"symbol": symbol, "timeframe": tf, "status": "complete", "events": len(events), "outcomes": int(np.isfinite(matrix).sum())}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -861,6 +1005,8 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--tf", default=None, help="comma-separated: 3m,5m,15m,30m,60m,1d")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 1) - 4))
     ap.add_argument("--device", choices=("auto", "gpu", "cpu"), default="auto")
+    ap.add_argument("--source", choices=("kite", "shoonya"), default="kite",
+                    help="Kite is the research source; Shoonya is cross-reference only")
     ap.add_argument("--symbols")
     ap.add_argument("--limit-units", type=int)
     ap.add_argument("--build-only", action="store_true")
@@ -880,6 +1026,15 @@ def _log(path: Path, text: str, quiet: bool) -> None:
         print(text, flush=True)
 
 
+def write_data_quality(cache_dir: Path, run_dir: Path) -> None:
+    rows: list[dict[str, Any]] = []
+    for path in sorted((cache_dir / "quality").glob("*.json")) if (cache_dir / "quality").exists() else []:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        rows.append({k: json.dumps(v, separators=(",", ":")) if isinstance(v, (list, dict)) else v
+                     for k, v in value.items()})
+    pd.DataFrame(rows).to_csv(run_dir / "data_quality.csv", index=False, encoding="utf-8", lineterminator="\n")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.build_only and args.model_only:
@@ -888,6 +1043,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("--workers and --samples must be positive")
     cfg = load_config(args.config)
     cfg = json.loads(json.dumps(cfg))
+    cfg["_source"] = args.source
     cfg["timeframes"] = [x.strip() for x in (args.tf.split(",") if args.tf else cfg["timeframes"]) if x.strip()]
     bad = set(cfg["timeframes"]) - {"3m", "5m", "15m", "30m", "60m", "1d"}
     if bad:
@@ -922,6 +1078,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     s, tf = futures[future]
                     item = future.result()
                     _log(log, f"[{number}/{len(units)}] {s} {tf}: {item['status']}", args.quiet)
+    write_data_quality(cache_dir, run_dir)
     if args.build_only:
         _log(log, "phase 1 complete; --build-only requested", args.quiet)
         return 0
