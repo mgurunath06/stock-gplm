@@ -624,9 +624,10 @@ def _feature_columns(frame: pd.DataFrame, cfg: Mapping[str, Any]) -> list[str]:
 
 
 def _encode(frame: pd.DataFrame, feature_cols: Sequence[str], plan_ids: Sequence[str]) -> pd.DataFrame:
-    x = frame[list(feature_cols)].astype(float).replace([np.inf, -np.inf], np.nan)
+    x = frame[list(feature_cols)].astype("float32")
+    x = x.mask(~np.isfinite(x.to_numpy()))
     plan = pd.Categorical(frame.plan_id, categories=list(plan_ids))
-    x = x.assign(plan_code=plan, timeframe_minutes=frame.timeframe_minutes.astype(float))
+    x = x.assign(plan_code=plan, timeframe_minutes=frame.timeframe_minutes.astype("float32"))
     return x
 
 
@@ -800,8 +801,11 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
         cutoff = pd.Timestamp(split.get("development_end", split.get("daily_cutoff" if tf == "1d" else "minute_cutoff", "2023-12-31")))
         # Pass 1: per side x plan development sums over cross events only (no test dates).
         sums: dict[tuple[int, str], list[float]] = {}
+        n_cross_events = n_random_events = 0
         for p in tf_compact:
             events = pd.read_csv(p, low_memory=False)
+            n_cross_events += int((events.event_kind == "cross").sum())
+            n_random_events += int((events.event_kind == "random").sum())
             mask = ((events.event_kind == "cross").to_numpy() &
                     (pd.to_datetime(events.signal).dt.normalize() <= cutoff).to_numpy())
             stored = json.loads(Path(str(p)[:-len(".events.csv.gz")] + ".plans.json").read_text(encoding="utf-8"))["plan_ids"]
@@ -835,10 +839,26 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
         wanted = keep[1] | keep[-1]
         if not wanted:
             continue
+        cap_c = int(cfg["model"].get("max_events_per_lane", 400_000))
+        cap_r = int(cfg["model"].get("max_random_events_per_lane", 400_000))
+        frac_c = 1.0 if n_cross_events <= cap_c else cap_c / n_cross_events
+        frac_r = 1.0 if n_random_events <= cap_r else cap_r / n_random_events
+        ledger.append({"kind": "sampling", "timeframe": tf, "configuration": json.dumps({
+            "cross_events": n_cross_events, "cross_fraction": frac_c,
+            "random_events": n_random_events, "random_fraction": frac_r,
+            "method": "deterministic hash of (symbol, signal); same rule for development and test"})})
+
+        def _sample(part: pd.DataFrame) -> pd.DataFrame:
+            if frac_c >= 1.0 and frac_r >= 1.0:
+                return part
+            key = part.symbol.astype(str) + "|" + part.signal.astype(str)
+            h = pd.util.hash_pandas_object(key, index=False).to_numpy() % 1_000_000
+            frac = np.where(part.event_kind.to_numpy() == "random", frac_r, frac_c)
+            return part[h < frac * 1_000_000]
         # Pass 2: load only the kept plans (cross and random rows), floats as float32.
         parts: list[pd.DataFrame] = []
         for p in tf_compact:
-            part = read_compact_unit(p, sorted(wanted))
+            part = _sample(read_compact_unit(p, sorted(wanted)))
             part = part[((part.side == 1) & part.plan_id.isin(keep[1])) | ((part.side == -1) & part.plan_id.isin(keep[-1]))]
             for col, key in (("entry_type", "entry"), ("exit_type", "exit"), ("stop_type", "stop")):
                 part[col] = part.plan_id.map(lambda x: plan_lookup[str(x)][key])
@@ -848,7 +868,7 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
                 parts.append(part)
         for p in tf_legacy:
             for part in _reader(p):
-                part = part[part.plan_id.isin(wanted)]
+                part = _sample(part[part.plan_id.isin(wanted)])
                 part = part[((part.side == 1) & part.plan_id.isin(keep[1])) | ((part.side == -1) & part.plan_id.isin(keep[-1]))]
                 if part.empty:
                     continue
