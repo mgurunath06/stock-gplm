@@ -679,27 +679,81 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
     files = sorted(cache_dir.glob("*.csv.gz"))
     if not files:
         raise RuntimeError(f"no completed phase-1 units in {cache_dir}")
-    frames = [pd.read_csv(p, parse_dates=["signal"]) for p in files if p.stat().st_size > 40]
-    data = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-    if data.empty:
-        raise RuntimeError(f"phase-1 units in {cache_dir} contain no outcomes")
-    if "event_kind" not in data:
-        data["event_kind"] = "cross"
-    random_data = data[data.event_kind == "random"].copy()
-    data = data[(data.event_kind == "cross") & data.net_r.notna()].copy()
+    top_k = int(cfg["model"].get("top_plans_per_lane", 8))
+    chunk = int(cfg["model"].get("read_chunk_rows", 250_000))
     ledger: list[dict[str, Any]] = []
     for plan in expand_plans(cfg):
         ledger.append({"kind": "plan", "plan_id": plan["plan_id"], "configuration": json.dumps(plan, sort_keys=True)})
     rules: list[dict[str, Any]] = []
     selected: list[pd.DataFrame] = []
-    for side in (1, -1):
-        for tf in cfg["timeframes"]:
+    context: list[pd.DataFrame] = []
+
+    def _reader(p: Path):
+        if p.stat().st_size <= 40:
+            return
+        for part in pd.read_csv(p, chunksize=chunk, low_memory=False):
+            if "event_kind" not in part:
+                part["event_kind"] = "cross"
+            yield part
+
+    for tf in cfg["timeframes"]:
+        tf_files = [p for p in files if p.name.endswith(f"__{tf}.csv.gz")]
+        if not tf_files:
+            continue
+        cutoff = pd.Timestamp(cfg["split"]["daily_cutoff" if tf == "1d" else "minute_cutoff"])
+        # Pass 1: per side x plan development sums over cross events only (no test dates).
+        sums: dict[tuple[int, str], list[float]] = {}
+        for p in tf_files:
+            for part in _reader(p):
+                part = part[(part.event_kind == "cross") & part.net_r.notna()]
+                dev = part[pd.to_datetime(part.signal).dt.normalize() <= cutoff]
+                for (side, plan), g in dev.groupby(["side", "plan_id"]):
+                    acc = sums.setdefault((int(side), str(plan)), [0.0, 0])
+                    acc[0] += float(g.net_r.sum())
+                    acc[1] += int(len(g))
+        keep: dict[int, set[str]] = {}
+        for side in (1, -1):
+            ranked = sorted(((s / n, plan) for (sd, plan), (s, n) in sums.items()
+                             if sd == side and n >= int(cfg["model"]["min_dev_trades"])), reverse=True)
+            keep[side] = {plan for _, plan in ranked[:top_k]}
+            for rank, (mean_r, plan) in enumerate(ranked):
+                ledger.append({"kind": "plan_screen", "side": side, "timeframe": tf, "plan_id": plan,
+                               "configuration": json.dumps({"dev_mean_r": mean_r, "rank": rank, "kept": rank < top_k}),
+                               "dev_cv_mean_r": mean_r})
+        wanted = keep[1] | keep[-1]
+        if not wanted:
+            continue
+        # Pass 2: load only the kept plans (cross and random rows), floats as float32.
+        parts: list[pd.DataFrame] = []
+        for p in tf_files:
+            for part in _reader(p):
+                part = part[part.plan_id.isin(wanted)]
+                part = part[((part.side == 1) & part.plan_id.isin(keep[1])) | ((part.side == -1) & part.plan_id.isin(keep[-1]))]
+                if part.empty:
+                    continue
+                floats = part.select_dtypes(include="float64").columns
+                part[floats] = part[floats].astype("float32")
+                parts.append(part)
+        if not parts:
+            continue
+        lane_all = pd.concat(parts, ignore_index=True)
+        del parts
+        lane_all["signal"] = pd.to_datetime(lane_all.signal)
+        lane_all["net_r"] = lane_all.net_r.astype("float64")
+        random_data = lane_all[lane_all.event_kind == "random"]
+        data = lane_all[(lane_all.event_kind == "cross") & lane_all.net_r.notna()]
+        context.append(data[["timeframe", "symbol", "net_r"]])
+        for side in (1, -1):
             if side == -1 and tf == "1d":
                 continue
             rule, rows = model_group(data, random_data, side, tf, cfg, workers, samples, ledger)
             if rule is not None:
+                rule["plans_screened_on_dev"] = len([1 for (sd, _p) in sums if sd == side])
+                rule["plans_kept"] = sorted(keep[side])
                 rules.append(rule)
                 selected.append(rows)
+        del lane_all, random_data, data
+    data = pd.concat(context, ignore_index=True) if context else pd.DataFrame(columns=["timeframe", "symbol", "net_r"])
     decisions = benjamini_hochberg([float(x["random_p_value"]) for x in rules], float(cfg["statistics"]["fdr_q"]))
     for rule, passed in zip(rules, decisions, strict=True):
         rule["bh_significant"] = bool(passed)
