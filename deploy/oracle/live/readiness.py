@@ -62,7 +62,10 @@ def systemctl_is_active(unit: str) -> bool:
 
 
 def _load_gate_module() -> Any:
+    # Repo layout first; on Oracle the gate is installed to /usr/local/lib/stock-gplm.
     gate_path = Path(__file__).with_name("systemd") / "gplm-calendar-gate.py"
+    if not gate_path.exists():
+        gate_path = Path("/usr/local/lib/stock-gplm/gplm-calendar-gate.py")
     spec = importlib.util.spec_from_file_location("gplm_calendar_gate", gate_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load calendar gate: {gate_path}")

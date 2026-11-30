@@ -21,19 +21,25 @@ if [[ ! -e "${MARKER}" ]]; then
   apt-get update
   apt-get install -y ca-certificates curl gnupg debian-keyring debian-archive-keyring apt-transport-https
 
-  install -d -m 0755 /etc/apt/keyrings
-  curl -fsSL https://archive.heckel.io/apt/pubkey.txt \
-    | gpg --dearmor --yes -o /etc/apt/keyrings/archive.heckel.io.gpg
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/archive.heckel.io.gpg] https://archive.heckel.io/apt debian main" \
-    > /etc/apt/sources.list.d/archive.heckel.io.list
+  # ntfy: the official .deb from the project's GitHub release (archive.heckel.io no
+  # longer resolves, seen 30 Nov 2026). Remove any half-made apt entry for it first.
+  rm -f /etc/apt/sources.list.d/archive.heckel.io.list /etc/apt/keyrings/archive.heckel.io.gpg
+  ARCH="$(dpkg --print-architecture)"
+  NTFY_DEB_URL="$(curl -fsSL https://api.github.com/repos/binwiederhier/ntfy/releases/latest \
+    | grep -oE "https://[^\"]+_linux_${ARCH}\.deb" | head -n 1)"
+  if [[ -z "${NTFY_DEB_URL}" ]]; then
+    echo "Could not find the ntfy .deb for ${ARCH} on GitHub; installation stopped." >&2
+    exit 1
+  fi
+  curl -fsSL -o /tmp/ntfy.deb "${NTFY_DEB_URL}"
 
-  curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
-    | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-  curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
-    > /etc/apt/sources.list.d/caddy-stable.list
+  # Caddy: Ubuntu's own package (24.04 ships 2.6.x with automatic HTTPS). The Caddy
+  # cloudsmith repo failed signature checks on 30 Nov 2026 (NO_PUBKEY ABA1F9B8875A6661).
+  rm -f /etc/apt/sources.list.d/caddy-stable.list /usr/share/keyrings/caddy-stable-archive-keyring.gpg
 
   apt-get update
-  apt-get install -y ntfy caddy
+  apt-get install -y caddy /tmp/ntfy.deb
+  rm -f /tmp/ntfy.deb
 
   systemctl stop ntfy
   install -d -o ntfy -g ntfy -m 0750 \
@@ -52,11 +58,11 @@ add_user() {
   local password
   password="$(random_password)"
   printf '%s\n%s\n' "${password}" "${password}" \
-    | ntfy --config /etc/ntfy/server.yml user add --role=user "${user}"
+    | ntfy user add --role=user "${user}"
 }
 
 user_exists() {
-  ntfy --config /etc/ntfy/server.yml user list 2>/dev/null \
+  ntfy user list 2>/dev/null \
     | grep -Eq "(^|[[:space:]])${1}([[:space:]]|$)"
 }
 
@@ -66,22 +72,26 @@ ensure_user() {
   fi
 }
 
+# The ntfy CLI needs the auth database, which the server creates on first start.
+systemctl start ntfy
+for _ in $(seq 1 30); do [[ -e /var/lib/ntfy/user.db ]] && break; sleep 1; done
+
 ensure_user pc
 ensure_user phone
 ensure_user watchdog
-ntfy --config /etc/ntfy/server.yml access pc gplm-alerts write-only
-ntfy --config /etc/ntfy/server.yml access pc gplm-system write-only
-ntfy --config /etc/ntfy/server.yml access pc gplm-heartbeat write-only
-ntfy --config /etc/ntfy/server.yml access phone gplm-alerts read-only
-ntfy --config /etc/ntfy/server.yml access phone gplm-system read-only
-ntfy --config /etc/ntfy/server.yml access watchdog gplm-heartbeat read-only
-ntfy --config /etc/ntfy/server.yml access watchdog gplm-system write-only
+ntfy access pc gplm-alerts write-only
+ntfy access pc gplm-system write-only
+ntfy access pc gplm-heartbeat write-only
+ntfy access phone gplm-alerts read-only
+ntfy access phone gplm-system read-only
+ntfy access watchdog gplm-heartbeat read-only
+ntfy access watchdog gplm-system write-only
 
 PC_TOKEN=""
 PHONE_TOKEN=""
 if [[ "${FRESH_INSTALL}" -eq 1 ]]; then
-  PC_TOKEN_OUTPUT="$(ntfy --config /etc/ntfy/server.yml token add pc)"
-  PHONE_TOKEN_OUTPUT="$(ntfy --config /etc/ntfy/server.yml token add phone)"
+  PC_TOKEN_OUTPUT="$(ntfy token add pc)"
+  PHONE_TOKEN_OUTPUT="$(ntfy token add phone)"
   PC_TOKEN="$(grep -oE 'tk_[A-Za-z0-9]+' <<<"${PC_TOKEN_OUTPUT}" | head -n 1)"
   PHONE_TOKEN="$(grep -oE 'tk_[A-Za-z0-9]+' <<<"${PHONE_TOKEN_OUTPUT}" | head -n 1)"
   if [[ -z "${PC_TOKEN}" || -z "${PHONE_TOKEN}" ]]; then
@@ -92,7 +102,7 @@ fi
 
 WATCHDOG_TOKEN=""
 if [[ ! -e "${WATCHDOG_ENV}" ]]; then
-  WATCHDOG_TOKEN_OUTPUT="$(ntfy --config /etc/ntfy/server.yml token add watchdog)"
+  WATCHDOG_TOKEN_OUTPUT="$(ntfy token add watchdog)"
   WATCHDOG_TOKEN="$(grep -oE 'tk_[A-Za-z0-9]+' <<<"${WATCHDOG_TOKEN_OUTPUT}" | head -n 1)"
   if [[ -z "${WATCHDOG_TOKEN}" ]]; then
     echo "Could not parse ntfy watchdog token; installation stopped." >&2
@@ -106,6 +116,8 @@ if [[ ! -e "${WATCHDOG_ENV}" ]]; then
   chmod 0600 "${WATCHDOG_ENV}"
 fi
 
+# The user/token commands above ran as root; the service runs as ntfy.
+chown -R ntfy:ntfy /var/lib/ntfy /var/cache/ntfy
 systemctl enable --now ntfy caddy
 touch "${MARKER}"
 chmod 0600 "${MARKER}"
