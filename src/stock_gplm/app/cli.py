@@ -1416,15 +1416,24 @@ def cmd_universe(args: argparse.Namespace) -> int:
 
 def cmd_backup(args: argparse.Namespace) -> int:
     """Measure, create, or verify the local encrypted per-session backup."""
-    from .backup import (backup_password, dry_run_report, run_backup, selected_sessions,
-                         verify_archive, walk_scope)
+    from .backup import (backup_password, check_remote, dry_run_report, run_backup,
+                         selected_sessions, upload_archives, verify_archive, walk_scope)
     from .settings import load
     from .trading_calendar import load as load_trading_sessions
 
     settings = load(args.config, args.home)
+    remote = str(settings.section("backup").get("remote", "gdrive"))
     if args.verify:
         password = backup_password()
         report = verify_archive(Path(args.verify).resolve(), password)
+        _p(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
+    if args.upload:
+        report = upload_archives(settings.backups_dir, backup_password(), remote=remote)
+        _p(json.dumps(report, indent=2))
+        return 0
+    if args.check_remote:
+        report = check_remote(settings.backups_dir, backup_password(), remote=remote)
         _p(json.dumps(report, indent=2))
         return 0 if report["ok"] else 1
     calendar = load_trading_sessions()
@@ -1477,6 +1486,9 @@ def build_parser() -> argparse.ArgumentParser:
     backup.add_argument("--to", dest="to_day", help="last trading day, YYYY-MM-DD")
     backup.add_argument("--day", help="one trading day, YYYY-MM-DD")
     backup.add_argument("--verify", metavar="ARCHIVE", help="extract and verify one archive against its manifest")
+    remote_action = backup.add_mutually_exclusive_group()
+    remote_action.add_argument("--upload", action="store_true", help="incrementally upload verified archives")
+    remote_action.add_argument("--check-remote", action="store_true", help="check Drive space and uploaded files")
     add("doctor", cmd_doctor, "check the environment, data, database and GPU")
     g = add("gpu-test", cmd_gpu_test, "run real GPU workloads and compare with the CPU")
     g.add_argument("--require-gpu", action="store_true", help="exit 2 unless CUDA executed and matched")

@@ -24,6 +24,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 ARCHIVE_PREFIX = "stock-gplm-"
 DATE_PATTERN = __import__("re").compile(r"(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)")
 COMPRESSION_ESTIMATE_RATIO = 0.50
+UPLOAD_LEDGER_NAME = "upload-ledger.json"
+REMOTE_DIRECTORY = "StockGPLM-backup"
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,26 @@ def find_7zip() -> Path:
         if candidate and Path(candidate).is_file():
             return Path(candidate)
     raise RuntimeError("7-Zip was not found; install 7-Zip before running gplm backup")
+
+
+def find_rclone() -> tuple[str, ...]:
+    """Find rclone without invoking its interactive configuration UI."""
+    candidates = [shutil.which("rclone")]
+    for variable in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        base = os.environ.get(variable)
+        if not base:
+            continue
+        candidates.extend((
+            str(Path(base) / "rclone" / "rclone.exe"),
+            str(Path(base) / "Microsoft" / "WinGet" / "Links" / "rclone.exe"),
+        ))
+    chocolatey = os.environ.get("ChocolateyInstall")
+    if chocolatey:
+        candidates.append(str(Path(chocolatey) / "bin" / "rclone.exe"))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return (str(Path(candidate)),)
+    raise RuntimeError("rclone was not found; install rclone before running gplm backup --upload")
 
 
 class _CREDENTIAL_ATTRIBUTEW(ctypes.Structure):
@@ -352,4 +374,192 @@ def selected_sessions(all_sessions: Sequence[str], day: str | None, start: str |
             raise ValueError(f"{day} is not an NSE trading session in the calendar")
         return [day]
     return [session for session in all_sessions if (start is None or session >= start) and (end is None or session <= end)]
+
+
+def upload_ledger_path(output_dir: Path) -> Path:
+    return Path(output_dir) / UPLOAD_LEDGER_NAME
+
+
+def load_upload_ledger(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {"schema": "stock-gplm.upload-ledger.v1", "archives": []}
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or not isinstance(value.get("archives"), list):
+        raise ValueError("invalid backup upload ledger")
+    return value
+
+
+def _write_upload_ledger(path: Path, value: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".partial")
+    temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
+    temporary.replace(path)
+
+
+def local_archive_identity(archive: Path) -> dict[str, Any] | None:
+    """Return immutable archive identity when its S57 manifest still matches."""
+    sidecar = manifest_path(archive)
+    try:
+        manifest = json.loads(sidecar.read_text(encoding="utf-8"))
+        size = archive.stat().st_size
+        digest = _sha256(archive)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if manifest.get("archive") != archive.name or manifest.get("archive_sha256") != digest:
+        return None
+    return {
+        "name": archive.name,
+        "sha256": digest,
+        "size": size,
+        "manifest_name": sidecar.name,
+        "manifest_size": sidecar.stat().st_size,
+    }
+
+
+def _rclone_prefix(rclone: Sequence[str] | Path | str | None) -> tuple[str, ...]:
+    if rclone is None:
+        return find_rclone()
+    if isinstance(rclone, (str, Path)):
+        return (str(rclone),)
+    if not rclone:
+        raise ValueError("rclone command is empty")
+    return tuple(str(part) for part in rclone)
+
+
+def _remote_name(remote: str) -> str:
+    value = remote.strip()
+    if not value or ":" in value or any(char.isspace() for char in value):
+        raise ValueError("backup rclone remote must be a configured remote name, for example gdrive")
+    return value
+
+
+def _run_rclone(prefix: Sequence[str], arguments: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run([*prefix, *arguments], capture_output=True, text=True, check=False)
+    if result.returncode:
+        # rclone output can contain provider details.  Do not echo it into service logs.
+        raise RuntimeError(f"rclone command failed with exit code {result.returncode}")
+    return result
+
+
+def _verified_archive_identities(
+    output_dir: Path,
+    password: str,
+    *,
+    seven_zip: Path | None = None,
+) -> list[dict[str, Any]]:
+    identities: list[dict[str, Any]] = []
+    for archive in sorted(Path(output_dir).glob(f"{ARCHIVE_PREFIX}*.7z")):
+        identity = local_archive_identity(archive)
+        if identity is None:
+            continue
+        if verify_archive(archive, password, seven_zip=seven_zip).get("ok"):
+            identities.append({**identity, "path": archive})
+    return identities
+
+
+def upload_archives(
+    output_dir: Path,
+    password: str,
+    *,
+    remote: str = "gdrive",
+    rclone: Sequence[str] | Path | str | None = None,
+    seven_zip: Path | None = None,
+    now: Callable[[], datetime] | None = None,
+) -> dict[str, Any]:
+    """Incrementally upload verified archives and their manifests."""
+    prefix = _rclone_prefix(rclone)
+    remote_name = _remote_name(remote)
+    destination = f"{remote_name}:{REMOTE_DIRECTORY}"
+    ledger_path = upload_ledger_path(output_dir)
+    ledger = load_upload_ledger(ledger_path)
+    by_name = {str(row.get("name")): row for row in ledger["archives"] if isinstance(row, dict)}
+    uploaded: list[str] = []
+    skipped: list[str] = []
+    for identity in _verified_archive_identities(Path(output_dir), password, seven_zip=seven_zip):
+        old = by_name.get(identity["name"])
+        if old and old.get("sha256") == identity["sha256"] and int(old.get("size", -1)) == identity["size"]:
+            skipped.append(identity["name"])
+            continue
+        archive = identity.pop("path")
+        options = ["--drive-stop-on-upload-limit", "--checksum"]
+        _run_rclone(prefix, ["copy", str(archive), destination, *options])
+        _run_rclone(prefix, ["copy", str(manifest_path(archive)), destination, *options])
+        row = {
+            "name": identity["name"],
+            "sha256": identity["sha256"],
+            "size": identity["size"],
+            "uploaded_at": (now or (lambda: datetime.now(timezone.utc)))().isoformat(),
+        }
+        by_name[identity["name"]] = row
+        uploaded.append(identity["name"])
+        ledger["archives"] = [by_name[name] for name in sorted(by_name)]
+        _write_upload_ledger(ledger_path, ledger)
+    return {"uploaded": uploaded, "skipped": skipped, "ledger": str(ledger_path)}
+
+
+def check_remote(
+    output_dir: Path,
+    password: str,
+    *,
+    remote: str = "gdrive",
+    rclone: Sequence[str] | Path | str | None = None,
+    seven_zip: Path | None = None,
+    now: Callable[[], datetime] | None = None,
+) -> dict[str, Any]:
+    """Check Drive capacity and confirm uploaded ledger objects by name and size."""
+    prefix = _rclone_prefix(rclone)
+    remote_name = _remote_name(remote)
+    try:
+        about = json.loads(_run_rclone(prefix, ["about", f"{remote_name}:", "--json"]).stdout)
+        listing = json.loads(_run_rclone(
+            prefix, ["lsjson", f"{remote_name}:{REMOTE_DIRECTORY}", "--files-only"]
+        ).stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("rclone returned invalid JSON") from exc
+    if not isinstance(about, dict) or not isinstance(listing, list):
+        raise RuntimeError("rclone returned an invalid remote report")
+    free = int(about.get("free", about.get("Free", 0)))
+    ledger_path = upload_ledger_path(output_dir)
+    ledger = load_upload_ledger(ledger_path)
+    ledger_rows = {
+        str(row.get("name")): row for row in ledger["archives"] if isinstance(row, dict)
+    }
+    eligible = _verified_archive_identities(Path(output_dir), password, seven_zip=seven_zip)
+    outstanding = 0
+    for identity in eligible:
+        row = ledger_rows.get(identity["name"])
+        if not row or row.get("sha256") != identity["sha256"] or int(row.get("size", -1)) != identity["size"]:
+            outstanding += int(identity["size"]) + int(identity["manifest_size"])
+    remote_files = {
+        str(item.get("Name", item.get("Path", ""))): int(item.get("Size", -1))
+        for item in listing if isinstance(item, dict)
+    }
+    errors: list[str] = []
+    confirmed_at = (now or (lambda: datetime.now(timezone.utc)))().isoformat()
+    local_by_name = {identity["name"]: identity for identity in eligible}
+    for name, row in ledger_rows.items():
+        identity = local_by_name.get(name)
+        expected_size = int(row.get("size", -1))
+        if remote_files.get(name) != expected_size:
+            errors.append(f"remote archive missing or wrong size: {name}")
+            row.pop("remote_confirmed_at", None)
+            continue
+        manifest_name = identity["manifest_name"] if identity else name + ".manifest.json"
+        if identity and remote_files.get(manifest_name) != int(identity["manifest_size"]):
+            errors.append(f"remote manifest missing or wrong size: {manifest_name}")
+            row.pop("remote_confirmed_at", None)
+            continue
+        row["remote_confirmed_at"] = confirmed_at
+    enough_space = free >= outstanding
+    if not enough_space:
+        errors.append(f"remote free space {free} bytes is less than {outstanding} bytes still to upload")
+    ledger["archives"] = [ledger_rows[name] for name in sorted(ledger_rows)]
+    _write_upload_ledger(ledger_path, ledger)
+    return {
+        "ok": enough_space and not errors,
+        "free_bytes": free,
+        "still_to_upload_bytes": outstanding,
+        "confirmed": sorted(name for name, row in ledger_rows.items() if row.get("remote_confirmed_at")),
+        "errors": errors,
+    }
 

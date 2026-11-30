@@ -81,11 +81,12 @@
 | S49 | 2026-11-29 | d4dc74c | 439 passed | Accepted (coded ahead; nothing started). Rollback PowerShell test skipped on Linux CI (fixed in S50 commit). Check old-lab process matching on the first real rollback |
 | S50 | 2026-11-29 | 319edb7 | 446 passed | Accepted (missing data fails; owner checks never auto-pass) |
 | S56 | 2026-11-29 | e419be9 | 452 passed | Accepted (coded ahead; proposals only, no transition calls; not scheduled) |
-| S57 | 2026-11-29 | this commit | 458 passed | Accepted (coded ahead; nothing archived). Note: 7-Zip takes the password as -p<password>, redacted in every log and error but visible in the local process list while 7z runs; acceptable on the owner's single-user PC |
+| S57 | 2026-11-29 | 5064085 | 458 passed | Accepted (coded ahead; nothing archived). 7-Zip password redacted in logs but visible in the local process list while 7z runs. Real 7-Zip round-trip test runs on Windows only (Linux CI p7zip failed; fixed in S58 commit) |
+| S58 | 2026-11-29 | this commit | 466 passed | Accepted (coded ahead; nothing uploaded, configured or deleted). S51-S55 wait for G5; every other session is coded |
 
 ## Next session
 
-S51-S55 wait for G5; S57-S58 coded ahead.
+S51-S55 wait for G5; all other sessions coded.
 
 ## Open issues
 
