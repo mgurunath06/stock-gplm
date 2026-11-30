@@ -77,11 +77,12 @@
 | S46 | 2026-11-29 | fd07b2d | 425 passed; gradlew test (40) + assembleDebug + assembleRelease OK | Accepted after 3 Claude compile fixes (internal weight import x2, missing OptIn for ModalBottomSheet, duplicate test fake) |
 | S47 | 2026-11-29 | 8486083 | 428 passed; gradlew test (46) + assembleDebug + assembleRelease OK | Accepted after 2 Claude compile fixes (ReadinessWire clash; duplicate test fake). test_s29 expiry test failed once then passed - timing-sensitive |
 | S48 | 2026-11-29 | b630607 | 432 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted (no fix needed; resumed once after Codex usage limit). Phases 0-4 coded |
-| S48x | 2026-11-29 | this commit | 436 passed; S29 expiry test 20/20 | Accepted (engine runs 1d/1w/1mo from full daily history after NSE settlement with old-lab parity test; flake was confirmation ids starting with '-' parsed as a CLI option; reason required on recommendation apply) |
+| S48x | 2026-11-29 | 693ed84 | 436 passed; S29 expiry test 20/20 | Accepted (engine runs 1d/1w/1mo with old-lab parity test; flaky ids fixed; reason required on recommendation apply) |
+| S49 | 2026-11-29 | this commit | 439 passed | Accepted (coded ahead of the gates; nothing started). Note: rollback finds the old lab by command lines containing the repo path; check that on the first real rollback |
 
 ## Next session
 
-S49
+S50
 
 ## Open issues
 

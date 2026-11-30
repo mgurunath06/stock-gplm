@@ -1009,6 +1009,36 @@ def cmd_supervisor_status(args: argparse.Namespace) -> int:
     return _call_supervisor(args, "status")
 
 
+def cmd_compare_old_new(args: argparse.Namespace) -> int:
+    from .compare_old_new import run_comparison
+    from .live_lab import REPO
+    from .receiver import event_log_path
+
+    start = args.date or args.start
+    end = args.date or args.end or args.start
+    report, json_path, text_path = run_comparison(
+        old_root=Path(args.old_root or REPO / "var" / "live-lab"),
+        new_log=Path(args.new_log or event_log_path()),
+        output_dir=Path(args.out or REPO / "var" / "reports" / "burnin"),
+        start=start,
+        end=end,
+    )
+    summary = report["summary"]
+    _p(f"match {summary['match_percent']:.2f}% - {summary['unexplained_mismatches']} unexplained mismatch(es)")
+    _p(f"JSON: {json_path}")
+    _p(f"Text: {text_path}")
+    return 0
+
+
+def cmd_rollback(args: argparse.Namespace) -> int:
+    from .compare_old_new import rollback_command
+    from .live_lab import REPO
+
+    command = rollback_command(script=REPO / "windows" / "rollback.ps1",
+                               forward=args.forward, dry_run=args.dry_run)
+    return int(subprocess.run(command, check=False).returncode)
+
+
 def _confirmation_context(args: argparse.Namespace) -> tuple[Any, bool]:
     injected = getattr(args, "api_context", None)
     if injected is not None:
@@ -1654,6 +1684,17 @@ def build_parser() -> argparse.ArgumentParser:
     add("status", cmd_supervisor_status, "show the four supervised processes")
     restart = add("restart", cmd_supervisor_restart, "restart one supervised process")
     restart.add_argument("process", choices=PROCESS_NAMES)
+    compare = add("compare-old-new", cmd_compare_old_new, "compare old Lab alerts with new-engine signals")
+    dates = compare.add_mutually_exclusive_group(required=True)
+    dates.add_argument("--date", help="one trading day, YYYY-MM-DD")
+    dates.add_argument("--start", help="first trading day in a date range, YYYY-MM-DD")
+    compare.add_argument("--end", help="last trading day (defaults to --start)")
+    compare.add_argument("--old-root", help=argparse.SUPPRESS)
+    compare.add_argument("--new-log", help=argparse.SUPPRESS)
+    compare.add_argument("--out", help=argparse.SUPPRESS)
+    rollback = add("rollback", cmd_rollback, "switch between the old Lab and the rebuild supervisor")
+    rollback.add_argument("--forward", action="store_true", help="return to the rebuild supervisor")
+    rollback.add_argument("--dry-run", action="store_true", help="print every step without executing it")
     approve = add("approve", cmd_approve, "approve one pending API confirmation")
     approve.add_argument("confirmation_id")
     add("pending", cmd_pending, "list pending API confirmations")
