@@ -80,7 +80,8 @@
 | S48x | 2026-11-29 | 693ed84 | 436 passed; S29 expiry test 20/20 | Accepted (engine runs 1d/1w/1mo with old-lab parity test; flaky ids fixed; reason required on recommendation apply) |
 | S49 | 2026-11-29 | d4dc74c | 439 passed | Accepted (coded ahead; nothing started). Rollback PowerShell test skipped on Linux CI (fixed in S50 commit). Check old-lab process matching on the first real rollback |
 | S50 | 2026-11-29 | 319edb7 | 446 passed | Accepted (missing data fails; owner checks never auto-pass) |
-| S56 | 2026-11-29 | this commit | 452 passed | Accepted (coded ahead; proposals only, no transition calls; not scheduled) |
+| S56 | 2026-11-29 | e419be9 | 452 passed | Accepted (coded ahead; proposals only, no transition calls; not scheduled) |
+| S57 | 2026-11-29 | this commit | 458 passed | Accepted (coded ahead; nothing archived). Note: 7-Zip takes the password as -p<password>, redacted in every log and error but visible in the local process list while 7z runs; acceptable on the owner's single-user PC |
 
 ## Next session
 

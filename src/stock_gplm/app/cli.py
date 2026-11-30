@@ -1414,6 +1414,31 @@ def cmd_universe(args: argparse.Namespace) -> int:
     return _run(args, "universe", work)
 
 
+def cmd_backup(args: argparse.Namespace) -> int:
+    """Measure, create, or verify the local encrypted per-session backup."""
+    from .backup import (backup_password, dry_run_report, run_backup, selected_sessions,
+                         verify_archive, walk_scope)
+    from .settings import load
+    from .trading_calendar import load as load_trading_sessions
+
+    settings = load(args.config, args.home)
+    if args.verify:
+        password = backup_password()
+        report = verify_archive(Path(args.verify).resolve(), password)
+        _p(json.dumps(report, indent=2))
+        return 0 if report["ok"] else 1
+    calendar = load_trading_sessions()
+    sessions = selected_sessions(calendar, args.day, args.from_day, args.to_day)
+    files = walk_scope(settings, calendar)
+    if args.dry_run:
+        _p(json.dumps(dry_run_report(files, sessions), indent=2))
+        return 0
+    password = backup_password()
+    report = run_backup(files, sessions, settings.backups_dir, password)
+    _p(json.dumps(report, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--config", help="application config (default config/app/gplm.json or $GPLM_CONFIG)")
@@ -1446,6 +1471,12 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--run-date", help="inclusive test-window end date YYYY-MM-DD (default today)")
     gate.add_argument("--limit", type=int, help="finish at most N new units in this invocation")
     gate.add_argument("--samples", type=int, default=1_000, help="random-entry null samples (default 1000)")
+    backup = add("backup", cmd_backup, "measure, create or verify encrypted local backup archives")
+    backup.add_argument("--dry-run", action="store_true", help="measure scope without writing an archive")
+    backup.add_argument("--from", dest="from_day", help="first trading day, YYYY-MM-DD")
+    backup.add_argument("--to", dest="to_day", help="last trading day, YYYY-MM-DD")
+    backup.add_argument("--day", help="one trading day, YYYY-MM-DD")
+    backup.add_argument("--verify", metavar="ARCHIVE", help="extract and verify one archive against its manifest")
     add("doctor", cmd_doctor, "check the environment, data, database and GPU")
     g = add("gpu-test", cmd_gpu_test, "run real GPU workloads and compare with the CPU")
     g.add_argument("--require-gpu", action="store_true", help="exit 2 unless CUDA executed and matched")
