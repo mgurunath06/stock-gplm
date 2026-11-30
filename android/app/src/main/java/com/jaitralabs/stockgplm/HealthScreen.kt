@@ -3,6 +3,7 @@ package com.jaitralabs.stockgplm
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -58,6 +61,11 @@ fun HealthScreen(
     var pending by remember { mutableStateOf<PendingConfirmation?>(null) }
     var actionMessage by remember { mutableStateOf<String?>(null) }
     var reconnecting by remember { mutableStateOf(false) }
+    var showAcceptance by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val versionName = remember(context) {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+    }
 
     suspend fun refresh() {
         repository.health().collect { result ->
@@ -74,6 +82,11 @@ fun HealthScreen(
     }
 
     LaunchedEffect(repository) { refresh() }
+
+    if (showAcceptance) {
+        AcceptanceScreen(onBack = { showAcceptance = false }, modifier = modifier)
+        return
+    }
 
     fun request(action: HealthAction) {
         val session = ConfirmedHealthAction(action, confirmationHelper)
@@ -175,6 +188,17 @@ fun HealthScreen(
                     )
                 }
             }
+        }
+        HealthSection("About") {
+            Text(
+                "Version $versionName",
+                modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 44.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures(onLongPress = { showAcceptance = true })
+                    },
+                color = TextMuted,
+            )
+            Text("Long-press the version to open real-device acceptance.", color = TextMuted)
         }
         state.error?.let { Text(it, color = ShortColor) }
         Spacer(Modifier.height(8.dp))

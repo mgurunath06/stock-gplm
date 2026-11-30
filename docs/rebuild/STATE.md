@@ -75,11 +75,12 @@
 | S44 | 2026-11-29 | fb21d81 | 420 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted. Stocks tab switched to the live universe in S45 |
 | S45 | 2026-11-29 | 2cd9d56 | 423 passed; gradlew test (35) + assembleDebug + assembleRelease OK | Accepted (API still allows an omitted reason on recommendation apply for S35 compatibility; the phone requires one) |
 | S46 | 2026-11-29 | fd07b2d | 425 passed; gradlew test (40) + assembleDebug + assembleRelease OK | Accepted after 3 Claude compile fixes (internal weight import x2, missing OptIn for ModalBottomSheet, duplicate test fake) |
-| S47 | 2026-11-29 | this commit | 428 passed; gradlew test (46) + assembleDebug + assembleRelease OK | Accepted after 2 Claude compile fixes (ReadinessWire clashed with the Today one; duplicate test fake). Note: test_s29 confirmation-expiry test failed once and passed on rerun - timing-sensitive |
+| S47 | 2026-11-29 | 8486083 | 428 passed; gradlew test (46) + assembleDebug + assembleRelease OK | Accepted after 2 Claude compile fixes (ReadinessWire clash; duplicate test fake). test_s29 expiry test failed once then passed - timing-sensitive |
+| S48 | 2026-11-29 | this commit | 432 passed; gradlew test + assembleDebug + assembleRelease OK | Accepted (no fix needed; resumed once after Codex usage limit). Phases 0-4 coded; S49 waits for the owner's gates |
 
 ## Next session
 
-S48
+S49
 
 ## Open issues
 

@@ -97,6 +97,11 @@ class NtfyNotificationDispatcher(private val context: Context) {
     }
 
     fun show(message: NtfyMessage) {
+        AcceptanceStore(context.applicationContext).recordLatency(
+            message = message.message,
+            extras = message.extras,
+            arrival = Instant.now(),
+        )
         createChannels(context)
         val channel = NtfyChannelMapper.map(message)
         val signal = if (channel == GplmNotificationChannel.SIGNALS) {
