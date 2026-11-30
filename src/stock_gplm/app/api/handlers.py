@@ -1,6 +1,8 @@
 """Pure request handlers for the S28 read-only API."""
 from __future__ import annotations
 
+import dataclasses
+
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -72,8 +74,45 @@ class ApiContext:
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
 
 
+class _RequestEventLog:
+    """Per-request view of the event log that reads the full log once.
+
+    Many routes ask for ``tail(0)`` once per strategy (alert switch, drift mute,
+    evidence); with a day of bars in the log that made /today take ~55 s and
+    /strategies ~30 s (30 Nov). Any write clears the cached read.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self._full: list[Any] | None = None
+
+    def tail(self, since: int = 0, *, limit: int | None = None) -> list[Any]:
+        if since == 0 and limit is None:
+            if self._full is None:
+                self._full = self._inner.tail(0)
+            return list(self._full)
+        return self._inner.tail(since, limit=limit)
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._inner, name)
+        if callable(value) and not name.startswith(("tail", "get", "read", "count", "last")):
+            def write_through(*args: Any, **kwargs: Any) -> Any:
+                self._full = None
+                return value(*args, **kwargs)
+            return write_through
+        return value
+
+
 def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     """Dispatch one request mapping without opening a socket."""
+
+    # A per-request copy of the context, so concurrent requests never share the cache.
+    if not isinstance(context.event_log, _RequestEventLog):
+        context = dataclasses.replace(context, event_log=_RequestEventLog(context.event_log))
+    return _handle(request, context)
+
+
+def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
 
     method = str(request.get("method", "GET")).upper()
     target = str(request.get("path", "/"))
