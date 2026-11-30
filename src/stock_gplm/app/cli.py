@@ -1695,6 +1695,10 @@ def build_parser() -> argparse.ArgumentParser:
     rollback = add("rollback", cmd_rollback, "switch between the old Lab and the rebuild supervisor")
     rollback.add_argument("--forward", action="store_true", help="return to the rebuild supervisor")
     rollback.add_argument("--dry-run", action="store_true", help="print every step without executing it")
+    from .burnin import add_arguments as _add_burnin_arguments, command as _cmd_burnin
+
+    burnin = add("burnin", _cmd_burnin, "report daily rebuild burn-in evidence for Gate G5")
+    _add_burnin_arguments(burnin)
     approve = add("approve", cmd_approve, "approve one pending API confirmation")
     approve.add_argument("confirmation_id")
     add("pending", cmd_pending, "list pending API confirmations")

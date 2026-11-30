@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import subprocess
+
+import pytest
 
 from stock_gplm.app.compare_old_new import rollback_command
 
 
+@pytest.mark.skipif(shutil.which("powershell.exe") is None, reason="Windows PowerShell script; Linux CI has no powershell.exe")
 def test_rollback_script_dry_run_lists_steps_and_executes_nothing(tmp_path: Path) -> None:
     repo = Path(__file__).resolve().parents[2]
     audit = repo / "var" / "reports" / "burnin" / "rollback.log"
