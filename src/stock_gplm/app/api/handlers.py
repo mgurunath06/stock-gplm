@@ -2081,7 +2081,9 @@ def _iso(value: datetime) -> str:
 
 def _parse_time(value: Any) -> datetime:
     parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    # Bar times from Oracle ("t": "2026-11-30T11:07") are naive NSE wall-clock times, i.e. IST.
+    # Reading them as UTC shifted every chart candle by +5:30 (seen 30 Nov).
+    return parsed.replace(tzinfo=IST).astimezone(timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
 def _token_hash(token: str) -> str:
