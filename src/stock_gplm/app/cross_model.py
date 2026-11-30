@@ -628,7 +628,12 @@ def model_group(frame: pd.DataFrame, random_frame: pd.DataFrame, side: int, tf: 
     _, _, random_test = split_by_date(random_lane, tf, cfg) if len(random_lane) else (None, None, random_lane)
     random_pool = random_test.net_r.dropna().to_numpy(float)
     observed = float(selected.net_r.mean()) if len(selected) else -math.inf
-    if len(random_pool) >= len(selected):
+    min_test = int(cfg.get("statistics", {}).get("min_test_trades", 30))
+    if len(selected) < min_test:
+        # Too few test trades to claim anything: never significant.
+        null = {"seed": hypothesis_seed(rule_id), "means": []}
+        p_value, null_kind = 1.0, "too_few_test_trades"
+    elif len(random_pool) >= len(selected):
         null = deterministic_random_baseline(random_pool, len(selected), samples, rule_id)
         p_value = (1 + sum(x >= observed for x in null["means"])) / (samples + 1)
         null_kind = "non_cross_random_entries"
