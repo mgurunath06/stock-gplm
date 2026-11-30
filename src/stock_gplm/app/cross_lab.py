@@ -214,7 +214,7 @@ def resample(m: pd.DataFrame, tf: int) -> pd.DataFrame:
     g = m.groupby([key_day, key_bin])
     b = g.agg(open=("open", "first"), high=("high", "max"), low=("low", "min"), close=("close", "last"),
               volume=("volume", "sum"), n=("open", "size"))
-    b.index = [d + pd.Timedelta(minutes=SESSION_START_MIN + int(k) * tf) for d, k in b.index]
+    b.index = [pd.Timestamp(d) + pd.offsets.Minute(SESSION_START_MIN + int(k) * tf) for d, k in b.index]
     full = np.minimum(tf, SESSION_START_MIN + SESSION_MINUTES - (np.array([t.hour * 60 + t.minute for t in b.index])))
     need = np.where(tf >= SESSION_MINUTES, 300, np.maximum(1, (0.8 * full).astype(int)))
     return b[b.n.values >= need]
@@ -366,11 +366,14 @@ def features(b: pd.DataFrame, minutes: pd.DataFrame, tf: int, fast: int, slow: i
     # real 60m trend (EMA13 vs EMA20 of completed hourly candles), only for timeframes below 60m
     if tf < 60 and len(minutes):
         hb = resample(minutes, 60)
-        ht = np.sign(_ema(hb.close, 13) - _ema(hb.close, 20))
-        hend = pd.Series(ht.values, index=hb.index + pd.Timedelta(minutes=60))
-        bend = b.index + pd.Timedelta(minutes=tf)
-        pos = hend.index.searchsorted(bend, side="right") - 1
-        f["htf_trend"] = np.where(pos >= 0, hend.values[np.clip(pos, 0, None)], np.nan)
+        if len(hb):
+            ht = np.sign(_ema(hb.close, 13) - _ema(hb.close, 20))
+            hend = pd.Series(ht.values, index=hb.index + pd.Timedelta(minutes=60))
+            bend = b.index + pd.Timedelta(minutes=tf)
+            pos = hend.index.searchsorted(bend, side="right") - 1
+            f["htf_trend"] = np.where(pos >= 0, hend.values[np.clip(pos, 0, None)], np.nan)
+        else:
+            f["htf_trend"] = np.nan
     else:
         f["htf_trend"] = np.nan
     for col in DAILY_STATES:  # daily trend states, previous close, mapped to each session

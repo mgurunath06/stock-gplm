@@ -1,0 +1,97 @@
+{
+  "contract": "stock-gplm.cross-model.v1",
+  "data_roots": [
+    "../data/raw/shoonya/NSE/minute",
+    "../data/raw/shoonya-minute/NSE"
+  ],
+  "daily_root": "../data/raw/shoonya/NSE",
+  "corporate_actions_root": "../data/reference/corporate-actions",
+  "cache_root": "../state/cross_model/cache",
+  "out_root": "../state/reports/cross_model",
+  "universes": {
+    "nifty100": "../data/reference/nifty-constituents/ind_nifty100list.csv",
+    "nifty200": "../data/reference/nifty-constituents/ind_nifty200list.csv",
+    "nifty500": "../data/reference/nifty-constituents/ind_nifty500list.csv",
+    "total": "../data/reference/nifty-constituents/ind_niftytotalmarket_list.csv"
+  },
+  "timeframes": ["3m", "5m", "15m", "30m", "60m", "1d"],
+  "minimum_bars": 220,
+  "cache_lock_stale_seconds": 7200,
+  "long_overnight": true,
+  "pullback_max_wait": 400,
+  "random_entry_pool_multiplier": 2,
+  "session": {
+    "short_last_entry": "14:45",
+    "squareoff": "15:15"
+  },
+  "max_bars": {
+    "3m": 250,
+    "5m": 150,
+    "15m": 75,
+    "30m": 50,
+    "60m": 30,
+    "1d": 60,
+    "default": 100
+  },
+  "split": {
+    "minute_cutoff": "2026-08-13",
+    "daily_cutoff": "2023-12-31",
+    "embargo_sessions": 1
+  },
+  "costs": {
+    "from": "config/app/gplm.json",
+    "intraday_bps": 19.6,
+    "delivery_bps": 39.3
+  },
+  "base_slippage_bps": 5.0,
+  "liquidity_buckets": [
+    {"name": "very_liquid", "min_traded_value_inr": 1000000000, "bps": 2.0},
+    {"name": "liquid", "min_traded_value_inr": 100000000, "bps": 5.0},
+    {"name": "moderate", "min_traded_value_inr": 10000000, "bps": 10.0},
+    {"name": "illiquid", "min_traded_value_inr": 0, "bps": 25.0}
+  ],
+  "plan_grid": {
+    "entry": {"next_open": true, "pullback_near_atr": [0.5, 0.75, 1.0]},
+    "exit": {
+      "fixed": ["ema20", "reverse_cross", "ema200_only"],
+      "owner_e200_atr": [1.0, 2.0, 3.0, 4.0],
+      "rr": [1.5, 2.0, 3.0],
+      "atr_trail": [2.0, 3.0]
+    },
+    "stop": {
+      "swing_offset_atr": [0.0, 0.25, 0.5],
+      "atr": [1.0, 1.5, 2.0]
+    }
+  },
+  "features": [
+    "dist_e13_atr", "dist_e20_atr", "dist_e200_atr", "e200_ahead_atr", "swing_stop_atr",
+    "bars_since_prev_cross", "crosses_20", "crosses_50", "adx", "plus_di", "minus_di", "di_diff",
+    "rsi3", "rsi14", "macd_hist_atr", "e20_slope_atr", "e200_slope_atr", "dist_vwap_atr",
+    "bb_width", "atr_pct", "vol_ratio", "minute_of_day", "gap_pct", "htf_trend", "daily_trend",
+    "d_close_e20", "d_close_e50", "d_close_e200", "d_e20_e50", "d_e50_e200", "d_e20_rising",
+    "d_e13_e20", "d_ret20", "d_di_adx20", "d_close_e50_e200", "d_close_e20_rising",
+    "timeframe_minutes", "liquidity_bucket_code", "slippage_bps"
+  ],
+  "model": {
+    "seed": 59,
+    "cv_folds": 5,
+    "min_dev_trades": 30,
+    "take_threshold_quantiles": [0.5, 0.6, 0.7, 0.8, 0.9],
+    "rule_tree_depth": 3,
+    "rule_tree_min_leaf": 20,
+    "lightgbm": {
+      "n_estimators": 180,
+      "learning_rate": 0.04,
+      "num_leaves": 15,
+      "max_depth": 5,
+      "min_child_samples": 50,
+      "subsample": 0.9,
+      "colsample_bytree": 0.9,
+      "reg_lambda": 1.0
+    }
+  },
+  "statistics": {
+    "fdr_q": 0.1,
+    "bootstrap_samples": 1000
+  }
+}
