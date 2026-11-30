@@ -38,6 +38,8 @@ from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 ROOT = Path.home() / "gplm-live"
+OPEN_TIMEOUT_SECONDS = 60
+HEARTBEAT_WRITE_SECONDS = 5
 MASTER = Path.home() / "StockGPLMDownloads" / "config" / "NSE_symbols.txt.zip"
 OPEN, CLOSE = dtime(9, 15), dtime(15, 30)
 STOP_AFTER = dtime(15, 33)
@@ -123,6 +125,10 @@ def session_api() -> Any:
         )
     api = create_api()
     api.injectOAuthHeader(cached["token"], cached["uid"], cached["account_id"])
+    # injectOAuthHeader only sets the REST header. NorenApi.start_websocket sends its
+    # private access token in the {"t": "a"} login frame; without it the socket opens,
+    # answers pings and never acknowledges, so no tick ever arrives (seen 30 Nov 2026).
+    setattr(api, "_NorenApi__access_token", cached["token"])
     check = api.get_limits()
     if not (isinstance(check, dict) and check.get("stat") == "Ok"):
         raise SystemExit(
@@ -529,6 +535,8 @@ def run_stream(
         files.write_event(_event("collector_start", now_ist(), instruments=len(instruments)))
         update_heartbeat(state="SUBSCRIBING", updated=now_ist().isoformat(timespec="microseconds"))
         start_socket()
+        socket_started_at = now_ist()
+        heartbeat_written_at = socket_started_at
 
         try:
             while True:
@@ -555,8 +563,19 @@ def run_stream(
                     log(f"WebSocket reconnect after {delay:.1f}s gap")
                     start_socket()
                 elif ever_opened and connected.is_set():
-                    with status_lock:
-                        heartbeat["state"] = "RUNNING"
+                    # Persist the in-memory counters (ticks, raw_bars, last_tick_at) every
+                    # few seconds; before 30 Nov 2026 heartbeat.json stayed at SUBSCRIBED
+                    # with ticks 0 for the whole session.
+                    if (current - heartbeat_written_at).total_seconds() >= HEARTBEAT_WRITE_SECONDS:
+                        heartbeat_written_at = current
+                        update_heartbeat(state="RUNNING", updated=current.isoformat(timespec="microseconds"))
+                elif not ever_opened and (current - socket_started_at).total_seconds() >= OPEN_TIMEOUT_SECONDS:
+                    # The broker never acknowledged the socket: say so and try again
+                    # instead of waiting silently in SUBSCRIBING all day.
+                    open_gap("socket_open_timeout")
+                    log(f"WebSocket not open after {OPEN_TIMEOUT_SECONDS}s; reconnecting")
+                    socket_started_at = current
+                    start_socket()
         finally:
             stopping.set()
             files.write_event(_event("collector_stop", now_ist()))
