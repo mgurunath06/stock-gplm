@@ -451,7 +451,10 @@ def _simulate_grid(
     valid = entry_i >= 0
     entry[valid] = o[entry_i[valid]]
     q = np.maximum(entry_i - 1, 0)
-    event_swing = feat.swing.to_numpy(float)[events.i.to_numpy(int)][:, None]
+    # Cross events carry the same swing as feat.swing at their signal bar, while
+    # random_entry_events computes a causal swing for each non-cross bar.
+    event_swing = (events["swing"].to_numpy(float) if "swing" in events
+                   else feat.swing.to_numpy(float)[events.i.to_numpy(int)])[:, None]
     q_atr = atr[q]
     stop[:, :] = np.where(swing_kind, event_swing - sides * plan_swing_off * q_atr, entry - sides * plan_stop_atr * q_atr)
     risk = (entry - stop) * sides
@@ -690,6 +693,18 @@ def deterministic_random_baseline(values: Sequence[float], count: int, samples: 
     return {"seed": hypothesis_seed(rule_id), "means": means}
 
 
+def deterministic_random_resamples(values: Sequence[float], count: int, samples: int, rule_id: str) -> dict[str, Any]:
+    """Deterministic empirical resamples, replacing only when the pool is smaller."""
+    array = np.asarray(values, dtype=float)
+    if samples <= 0 or count < 0 or (count > 0 and not len(array)):
+        raise ValueError("invalid random resample dimensions")
+    rng = np.random.default_rng(hypothesis_seed(rule_id))
+    replace = count > len(array)
+    means = [float(np.mean(rng.choice(array, count, replace=replace))) if count else math.nan
+             for _ in range(samples)]
+    return {"seed": hypothesis_seed(rule_id), "means": means}
+
+
 def block_bootstrap_ci(frame: pd.DataFrame, samples: int, seed: int) -> tuple[float | None, float | None]:
     if frame.empty:
         return None, None
@@ -747,6 +762,45 @@ def _metrics(frame: pd.DataFrame) -> dict[str, Any]:
             "effective_symbol_dates": int(frame.assign(_d=pd.to_datetime(frame.signal).dt.normalize())[["symbol", "_d"]].drop_duplicates().shape[0])}
 
 
+def _robustness_metrics(frame: pd.DataFrame) -> dict[str, Any]:
+    """Concentration and calendar stability metrics for a selected trade set."""
+    empty = {"mean_of_daily_means": None, "n_days": 0,
+             "share_of_total_net_r_from_top_5pct_days": None,
+             "mean_r_excluding_top_10_days": None, "per_calendar_year": {},
+             "share_of_months_with_positive_total_net_r": None}
+    if frame.empty:
+        return empty
+    dated = frame.assign(_date=pd.to_datetime(frame.signal).dt.normalize())
+    daily = dated.groupby("_date", sort=True).net_r.agg(["sum", "mean"])
+    top_count = max(1, int(math.ceil(len(daily) * .05)))
+    total = float(daily["sum"].sum())
+    top_dates = daily.nlargest(min(10, len(daily)), "sum").index
+    remaining = dated[~dated._date.isin(top_dates)]
+    annual: dict[str, Any] = {}
+    for year, group in dated.groupby(dated._date.dt.year, sort=True):
+        pos = float(group.net_r[group.net_r > 0].sum())
+        neg = float(-group.net_r[group.net_r < 0].sum())
+        annual[str(int(year))] = {"n": int(len(group)), "mean_r": float(group.net_r.mean()),
+                                  "profit_factor": (float(pos / neg) if neg > 0 else None)}
+    monthly = dated.groupby(dated._date.dt.to_period("M")).net_r.sum()
+    return {"mean_of_daily_means": float(daily["mean"].mean()), "n_days": int(len(daily)),
+            "share_of_total_net_r_from_top_5pct_days": (
+                float(daily.nlargest(top_count, "sum")["sum"].sum() / total) if total != 0 else None),
+            "mean_r_excluding_top_10_days": (float(remaining.net_r.mean()) if len(remaining) else None),
+            "per_calendar_year": annual,
+            "share_of_months_with_positive_total_net_r": float((monthly > 0).mean())}
+
+
+def _write_selected_trades(path: Path, frame: pd.DataFrame, encoded: pd.DataFrame,
+                           top_features: Sequence[str]) -> None:
+    columns = ["symbol", "signal", "side", "plan_id", "net_r", "prediction"]
+    output = frame[columns].copy()
+    for name in top_features[:12]:
+        if name in encoded:
+            output[name] = encoded.loc[frame.index, name].to_numpy()
+    _atomic_csv_gz(path, output)
+
+
 def model_group(frame: pd.DataFrame, random_frame: pd.DataFrame, side: int, tf: str, cfg: Mapping[str, Any], workers: int, samples: int,
                 ledger: list[dict[str, Any]], run_dir: Path | None = None) -> tuple[dict[str, Any] | None, pd.DataFrame]:
     lane = frame[(frame.side == side) & (frame.timeframe == tf)].copy()
@@ -794,6 +848,7 @@ def model_group(frame: pd.DataFrame, random_frame: pd.DataFrame, side: int, tf: 
     xtest = _encode(test, features, plans)
     pred = final.predict(xtest)
     selected = test[(test.plan_id == plan) & (pred >= threshold)].copy()
+    selected["prediction"] = pred[(test.plan_id == plan).to_numpy() & (pred >= threshold)]
     baseline = test[test.plan_id == plan].copy()
     rule_id = f"{side}:{tf}:{plan}:{threshold:.12g}"
     random_lane = random_frame[(random_frame.side == side) & (random_frame.timeframe == tf)
@@ -801,33 +856,65 @@ def model_group(frame: pd.DataFrame, random_frame: pd.DataFrame, side: int, tf: 
     # Compare with random entries from the same embargoed test window only (not development dates).
     _, _, random_test = split_by_date(random_lane, tf, cfg) if len(random_lane) else (None, None, random_lane)
     random_pool = random_test.net_r.dropna().to_numpy(float)
+    random_plan_test = random_test[(random_test.plan_id == plan) & random_test.net_r.notna()].copy()
+    xrandom = _encode(random_plan_test, features, plans)
+    random_prediction = (final.predict(xrandom) if len(xrandom) else np.empty(0, dtype=float))
+    filtered_random = random_plan_test[random_prediction >= threshold].copy()
+    filtered_random["prediction"] = random_prediction[random_prediction >= threshold]
+    filtered_random_pool = filtered_random.net_r.to_numpy(float)
     observed = float(selected.net_r.mean()) if len(selected) else -math.inf
     min_test = int(cfg.get("statistics", {}).get("min_test_trades", 30))
     if len(selected) < min_test:
         # Too few test trades to claim anything: never significant.
-        null = {"seed": hypothesis_seed(rule_id), "means": []}
+        null = {"seed": hypothesis_seed(rule_id + ":filtered"), "means": []}
         p_value, null_kind = 1.0, "too_few_test_trades"
-    elif len(random_pool) >= len(selected):
-        null = deterministic_random_baseline(random_pool, len(selected), samples, rule_id)
+    elif len(filtered_random_pool) >= min_test:
+        null = deterministic_random_resamples(filtered_random_pool, len(selected), samples, rule_id + ":filtered")
         p_value = (1 + sum(x >= observed for x in null["means"])) / (samples + 1)
-        null_kind = "non_cross_random_entries"
+        null_kind = "filtered_non_cross_random_entries"
     else:
-        null = {"seed": hypothesis_seed(rule_id), "means": []}
-        p_value, null_kind = 1.0, "insufficient_random_entry_outcomes"
+        null = {"seed": hypothesis_seed(rule_id + ":filtered"), "means": []}
+        p_value, null_kind = 1.0, "insufficient_filtered_random"
+    if len(selected) < min_test:
+        unfiltered_null = {"seed": hypothesis_seed(rule_id), "means": []}
+        p_value_unfiltered, unfiltered_kind = 1.0, "too_few_test_trades"
+    elif len(random_pool) >= len(selected):
+        unfiltered_null = deterministic_random_baseline(
+            random_pool, len(selected), samples, rule_id)
+        p_value_unfiltered = (1 + sum(x >= observed for x in unfiltered_null["means"])) / (samples + 1)
+        unfiltered_kind = "non_cross_random_entries"
+    else:
+        unfiltered_null = {"seed": hypothesis_seed(rule_id), "means": []}
+        p_value_unfiltered, unfiltered_kind = 1.0, "insufficient_random_entry_outcomes"
     ci = block_bootstrap_ci(selected, int(cfg["statistics"]["bootstrap_samples"]), hypothesis_seed(rule_id))
     importance = sorted(((name, int(value)) for name, value in
                          zip(features + ["plan_code", "timeframe_minutes"], final.feature_importances_, strict=True)),
                         key=lambda x: -x[1])
     plan_row = dev[dev.plan_id == plan].iloc[0]
     shap_top = _write_shap_outputs(final, xdev, dev, xtest, test, plan, side, tf, run_dir)
+    top_features = [item["feature"] for item in shap_top[:12]]
+    if run_dir is not None:
+        label = "long" if side == 1 else "short"
+        _write_selected_trades(run_dir / f"selected_test_trades_{label}_{tf}.csv.gz",
+                               selected, xtest, top_features)
+        _write_selected_trades(run_dir / f"filtered_random_test_{label}_{tf}.csv.gz",
+                               filtered_random, xrandom, top_features)
+    dev_metrics = {**_metrics(dev[rule_mask]), **_robustness_metrics(dev[rule_mask])}
+    test_metrics = {**_metrics(selected), **_robustness_metrics(selected)}
     result = {"rule_id": rule_id, "side": "long" if side == 1 else "short", "timeframe": tf, "plan_id": plan,
               "entry_type": plan_row.get("entry_type", "unknown"), "exit_type": plan_row.get("exit_type", "unknown"),
               "stop_type": plan_row.get("stop_type", "unknown"),
               "take_threshold": threshold, "plain_rule": rule_text, "dev_cv_mean_r": model_edge,
               "rule_dev_mean_r": rule_edge, "rule_edge_retained": (rule_edge / model_edge if model_edge else None),
-              "dev": _metrics(dev[rule_mask]), "test": _metrics(selected), "all_crosses_same_plan_test": _metrics(baseline),
+              "dev": dev_metrics, "test": test_metrics, "all_crosses_same_plan_test": _metrics(baseline),
               "random_p_value": p_value, "random_seed": null["seed"], "random_baseline": null_kind,
-              "random_pool_outcomes": int(len(random_pool)), "test_mean_r_ci95": ci,
+              "random_p_value_unfiltered": p_value_unfiltered,
+              "random_baseline_unfiltered": unfiltered_kind,
+              "random_seed_unfiltered": unfiltered_null["seed"],
+              "random_pool_outcomes": int(len(random_pool)),
+              "filtered_random_pool_size": int(len(filtered_random_pool)),
+              "filtered_random_pool_mean_r": (float(filtered_random_pool.mean()) if len(filtered_random_pool) else None),
+              "test_mean_r_ci95": ci,
               "embargo_rows": int(len(embargo)), "feature_importance": importance[:20], "shap_top": shap_top,
               "dev_cv_bins": _bin_reports(dev[take])}
     selected["rule_id"] = rule_id
@@ -1071,8 +1158,17 @@ def write_report(path: Path, summary: Mapping[str, Any], data: pd.DataFrame) -> 
                   f"- Take rule: `{r['plain_rule']}`",
                   f"- Dev-CV mean R: {r['dev_cv_mean_r']:.4f}; test mean R: {r['test']['mean_r']}",
                   f"- Same-plan all-cross test mean R: {r['all_crosses_same_plan_test']['mean_r']}",
-                  f"- Random-entry p: {r['random_p_value']:.4g}; BH significant: {r['bh_significant']}",
+                  f"- Filtered random-entry p: {r['random_p_value']:.4g} ({r['random_baseline']}); BH significant: {r['bh_significant']}",
+                  f"- Unfiltered random-entry p: {r['random_p_value_unfiltered']:.4g} ({r['random_baseline_unfiltered']})",
+                  f"- Filtered random pool: {r['filtered_random_pool_size']} trades; mean R: {r['filtered_random_pool_mean_r']}",
                   f"- Effective test sample: {r['test']['effective_symbol_dates']} distinct symbol-dates", ""]
+        for label, metrics in (("Dev rule selection", r["dev"]), ("Selected test trades", r["test"])):
+            lines += [f"#### {label} robustness", "",
+                      f"- Days: {metrics['n_days']}; mean of daily means: {metrics['mean_of_daily_means']}",
+                      f"- Share of total net R from top 5% days: {metrics['share_of_total_net_r_from_top_5pct_days']}",
+                      f"- Mean R excluding top 10 days: {metrics['mean_r_excluding_top_10_days']}",
+                      f"- Share of positive-total months: {metrics['share_of_months_with_positive_total_net_r']}",
+                      f"- Calendar years: `{json.dumps(metrics['per_calendar_year'], sort_keys=True)}`", ""]
         if r.get("shap_top"):
             lines += ["#### SHAP explanations", ""]
             for item in r["shap_top"]:
@@ -1105,7 +1201,7 @@ def write_report(path: Path, summary: Mapping[str, Any], data: pd.DataFrame) -> 
             lines.append(f"- {row.timeframe} {row.symbol}{marker}: {int(row['count'])} outcomes, mean {row['mean']:+.4f} R")
     lines += ["", "## Caveats", "", "- Crosses and nearby timeframes overlap; effective sample size is therefore reported as distinct symbol-dates.",
               "- Survivorship caveat: today's configured index constituent list is applied to all historical years.",
-              "- The random baseline is deterministic and frequency matched within the same side/timeframe/plan candidate pool.",
+              "- The primary random baseline applies the chosen model and threshold to same-plan non-cross test entries; the unfiltered baseline is reported secondarily.",
               "- Costs include the configured intraday/delivery schedule and the event's liquidity/slippage bucket.",
               "- This is research output, not a live strategy or investment recommendation.", ""]
     path.write_text("\n".join(lines), encoding="utf-8")

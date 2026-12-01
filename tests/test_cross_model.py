@@ -142,6 +142,25 @@ def test_every_plan_matches_slow_reference():
     np.testing.assert_allclose(got, want, atol=1e-12, rtol=1e-12, equal_nan=True)
 
 
+def test_random_swing_stops_use_event_swing_and_cross_outcomes_do_not_change():
+    cfg = config()
+    bars, feat, events = setup_events(cfg)
+    plan = [{"plan_id": "swing", "entry": "next_open", "exit": "ema20",
+             "stop": "swing", "swing_offset_atr": 0.0}]
+    cross = events.iloc[:3].copy()
+    with_event_swing = cross_model.simulate_plan_grid_numpy(
+        bars, feat, cross, plan, settings(cfg), (.001, .002))
+    with_feature_swing = cross_model.simulate_plan_grid_numpy(
+        bars, feat, cross.drop(columns=["swing"]), plan, settings(cfg), (.001, .002))
+    np.testing.assert_allclose(with_event_swing.net_r, with_feature_swing.net_r, equal_nan=True)
+
+    random = cross_model.random_entry_events(bars, feat, events, "15m", cfg, "random-swing-test")
+    assert len(random) and random.swing.notna().any()
+    random_sim = cross_model.simulate_plan_grid_numpy(
+        bars, feat, random, plan, settings(cfg), (.001, .002))
+    assert np.isfinite(random_sim.net_r).any()
+
+
 def _be_e20_case(kind: str):
     idx = pd.date_range("2026-01-05 14:30", periods=5, freq="15min")
     bars = pd.DataFrame({"open": [99, 100, 103, 104, 105], "high": [100, 106, 104, 105, 106],
@@ -308,6 +327,25 @@ def test_random_baseline_is_deterministic():
     assert a == b
 
 
+def test_filtered_random_resamples_replace_only_for_a_smaller_pool():
+    a = cross_model.deterministic_random_resamples([0.1, 0.2], 5, 10, "filtered")
+    b = cross_model.deterministic_random_resamples([0.1, 0.2], 5, 10, "filtered")
+    assert a == b
+    assert len(a["means"]) == 10
+
+
+def test_robustness_metrics_cover_days_years_months_and_concentration():
+    signal = pd.to_datetime(["2025-12-30", "2025-12-30", "2026-01-02", "2026-02-02"])
+    frame = pd.DataFrame({"signal": signal, "net_r": [1.0, -0.5, 2.0, -1.0]})
+    got = cross_model._robustness_metrics(frame)
+    assert got["n_days"] == 3
+    assert got["mean_of_daily_means"] == pytest.approx((.25 + 2 - 1) / 3)
+    assert got["share_of_total_net_r_from_top_5pct_days"] == pytest.approx(2 / 1.5)
+    assert got["share_of_months_with_positive_total_net_r"] == pytest.approx(2 / 3)
+    assert got["per_calendar_year"]["2025"] == {"n": 2, "mean_r": .25, "profit_factor": 2.0}
+    assert got["per_calendar_year"]["2026"]["n"] == 2
+
+
 def test_tiny_end_to_end_cli_writes_owner_outputs(tmp_path, monkeypatch):
     pytest.importorskip("lightgbm")
     cfg = config(tmp_path)
@@ -320,6 +358,7 @@ def test_tiny_end_to_end_cli_writes_owner_outputs(tmp_path, monkeypatch):
     cfg["model"]["rule_tree_min_leaf"] = 1
     cfg["model"]["lightgbm"].update(n_estimators=4, min_child_samples=1, num_leaves=3)
     cfg["statistics"]["bootstrap_samples"] = 10
+    cfg["statistics"]["min_test_trades"] = 1
     dates = pd.bdate_range("2026-01-02", periods=20)
     toy_plans = cross_model.expand_plans(cfg)[:2]
     rows = []
@@ -336,19 +375,45 @@ def test_tiny_end_to_end_cli_writes_owner_outputs(tmp_path, monkeypatch):
     def fake_build(symbol, tf, passed_cfg, cache_dir, device):
         path = Path(cache_dir)
         path.mkdir(parents=True, exist_ok=True)
-        events = frame[frame.plan_id == toy_plans[0]["plan_id"]].drop(columns=["plan_id", "net_r", "exit_type", "stop_type"])
-        matrix = frame.pivot(index="signal", columns="plan_id", values="net_r").reindex(columns=[p["plan_id"] for p in toy_plans]).to_numpy()
-        cross_model.write_compact_unit(path, symbol, tf, events.reset_index(drop=True), toy_plans, matrix)
+        events = frame[frame.plan_id == toy_plans[0]["plan_id"]].drop(
+            columns=["plan_id", "net_r", "exit_type", "stop_type"])
+        cross_matrix = frame.pivot(index="signal", columns="plan_id", values="net_r").reindex(
+            columns=[p["plan_id"] for p in toy_plans]).to_numpy()
+        random_events = events.copy()
+        random_events["event_kind"] = "random"
+        all_events = pd.concat([events, random_events], ignore_index=True)
+        random_matrix = np.full_like(cross_matrix, .05)
+        matrix = np.vstack([cross_matrix, random_matrix])
+        cross_model.write_compact_unit(path, symbol, tf, all_events, toy_plans, matrix)
         return {"symbol": symbol, "timeframe": tf, "status": "complete"}
 
+    class ConstantModel:
+        def __init__(self, columns):
+            self.feature_importances_ = np.zeros(len(columns), dtype=int)
+
+        @staticmethod
+        def predict(x, pred_contrib=False):
+            if pred_contrib:
+                return np.zeros((len(x), len(x.columns) + 1), dtype=float)
+            return np.zeros(len(x), dtype=float)
+
     monkeypatch.setattr(cross_model, "build_unit", fake_build)
+    monkeypatch.setattr(cross_model, "_fit_lgbm", lambda x, y, passed_cfg, workers: ConstantModel(x.columns))
     assert cross_model.main(["--symbols", "RELIANCE", "--tf", "15m", "--workers", "1", "--device", "cpu",
                              "--samples", "10", "--config", str(cfg_path), "--run-id", "tiny", "--quiet"]) == 0
     run = tmp_path / "reports" / "tiny"
     result = json.loads((run / "summary.json").read_text(encoding="utf-8"))
     assert result["hypotheses_tried"] > 0
-    for name in ("report.md", "summary.json", "ledger.csv"):
+    for name in ("report.md", "summary.json", "ledger.csv",
+                 "selected_test_trades_long_15m.csv.gz", "filtered_random_test_long_15m.csv.gz"):
         assert (run / name).exists() and (run / name).stat().st_size > 0
     assert (run / "shap_long_15m_importance.csv").exists()
     assert (run / "shap_long_15m_dependence.csv").exists()
     assert "RELIANCE" in (run / "report.md").read_text(encoding="utf-8")
+    rule = result["rules"][0]
+    assert {"random_p_value_unfiltered", "filtered_random_pool_size", "filtered_random_pool_mean_r"} <= set(rule)
+    assert rule["random_baseline"] == "filtered_non_cross_random_entries"
+    assert rule["filtered_random_pool_size"] > 0
+    assert {"mean_of_daily_means", "n_days", "per_calendar_year"} <= set(rule["test"])
+    saved = pd.read_csv(run / "selected_test_trades_long_15m.csv.gz")
+    assert {"symbol", "signal", "side", "plan_id", "net_r", "prediction"} <= set(saved.columns)
