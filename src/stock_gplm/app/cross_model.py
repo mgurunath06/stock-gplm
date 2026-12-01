@@ -15,6 +15,7 @@ import math
 import os
 import sys
 import time
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -106,15 +107,18 @@ def expand_plans(cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Return the complete entry x exit x stop grid with stable identifiers."""
     grid = cfg["plan_grid"]
     entries: list[dict[str, Any]] = ([{"entry": "next_open"}] if grid["entry"].get("next_open", False) else [])
-    entries += [{"entry": "pullback", "near_atr": float(x)} for x in grid["entry"]["pullback_near_atr"]]
+    entries += [{"entry": "pullback", "near_atr": float(x)} for x in grid["entry"].get("pullback_near_atr", [])]
     exits: list[dict[str, Any]] = []
-    exits += [{"exit": "owner", "e200_atr": float(x)} for x in grid["exit"]["owner_e200_atr"]]
-    exits += [{"exit": str(name)} for name in grid["exit"]["fixed"]]
-    exits += [{"exit": "rr", "rr": float(x)} for x in grid["exit"]["rr"]]
-    exits += [{"exit": "atr_trail", "trail_atr": float(x)} for x in grid["exit"]["atr_trail"]]
+    exits += [{"exit": "owner", "e200_atr": float(x)} for x in grid["exit"].get("owner_e200_atr", [])]
+    exits += [{"exit": str(name)} for name in grid["exit"].get("fixed", [])]
+    exits += [{"exit": "rr", "rr": float(x)} for x in grid["exit"].get("rr", [])]
+    exits += [{"exit": "atr_trail", "trail_atr": float(x)} for x in grid["exit"].get("atr_trail", [])]
+    exits += [{"exit": "be_e20", "be_trigger_r": float(x),
+               **({"be_cover_costs": True} if grid["exit"].get("be_cover_costs", False) else {})}
+              for x in grid["exit"].get("be_e20_trigger_r", [])]
     stops: list[dict[str, Any]] = []
-    stops += [{"stop": "swing", "swing_offset_atr": float(x)} for x in grid["stop"]["swing_offset_atr"]]
-    stops += [{"stop": "atr", "stop_atr": float(x)} for x in grid["stop"]["atr"]]
+    stops += [{"stop": "swing", "swing_offset_atr": float(x)} for x in grid["stop"].get("swing_offset_atr", [])]
+    stops += [{"stop": "atr", "stop_atr": float(x)} for x in grid["stop"].get("atr", [])]
     plans: list[dict[str, Any]] = []
     for entry, exit_, stop in itertools.product(entries, exits, stops):
         plan = {**entry, **exit_, **stop}
@@ -125,6 +129,8 @@ def expand_plans(cfg: Mapping[str, Any]) -> list[dict[str, Any]]:
         for key in ("e200_atr", "rr", "trail_atr"):
             if key in plan:
                 bits.append(f"{key}{plan[key]:g}")
+        if "be_trigger_r" in plan:
+            bits.append(f"trig{plan['be_trigger_r']:g}")
         bits.append(plan["stop"])
         if plan["stop"] == "swing":
             bits.append(f"off{plan['swing_offset_atr']:g}")
@@ -187,18 +193,71 @@ def event_features(
     bucket_order = {str(item["name"]): i for i, item in enumerate(reversed(cfg["liquidity_buckets"]))}
     feat["liquidity_bucket_code"] = liquidity.map(bucket_order).astype(float)
     feat["slippage_bps"] = slip
+    feat = add_rsi_divergence_features(feat, bars, side)
     feat = add_market_features(feat, bars, market_bars, market_daily, tf_minutes)
     events = feat.loc[crossed].copy()
     events.insert(0, "side", side[crossed.to_numpy()])
     events.insert(0, "i", np.flatnonzero(crossed.to_numpy()))
     events.insert(0, "signal", events.index)
     # Directional values have the same interpretation for long and short.
-    for col in (set(cross_lab.DIRECTIONAL) | {"dist_e20_atr"}) & set(events.columns):
+    for col in (set(cross_lab.DIRECTIONAL) | {"dist_e20_atr", "rsi_pivot_gap"}) & set(events.columns):
         events[col] = events[col].to_numpy(float) * events.side.to_numpy(float)
     for col in cross_lab.MIRRORED & set(events.columns):
         events[col] = np.where(events.side.eq(1), events[col], 100 - events[col])
     events["timeframe_minutes"] = tf_minutes
     return feat, events.reset_index(drop=True)
+
+
+def add_rsi_divergence_features(feat: pd.DataFrame, bars: pd.DataFrame, side: np.ndarray) -> pd.DataFrame:
+    """Add confirmed, causal RSI(14) pivot divergences for each bar."""
+    out = feat.copy()
+    rsi = cross_lab._rsi(bars.close.astype(float), 14).to_numpy(float)
+    low, high = bars.low.to_numpy(float), bars.high.to_numpy(float)
+    n = len(bars)
+    bull_regular = np.zeros(n, dtype=float)
+    bull_hidden = np.zeros(n, dtype=float)
+    bear_regular = np.zeros(n, dtype=float)
+    bear_hidden = np.zeros(n, dtype=float)
+    age = np.full(n, np.nan)
+    gap = np.full(n, np.nan)
+    low_pivots: deque[int] = deque()
+    high_pivots: deque[int] = deque()
+    for i in range(n):
+        p = i - 3
+        if p >= 3:
+            if np.isfinite(low[p]) and low[p] == np.nanmin(low[p - 3:p + 4]):
+                low_pivots.append(p)
+            if np.isfinite(high[p]) and high[p] == np.nanmax(high[p - 3:p + 4]):
+                high_pivots.append(p)
+        while low_pivots and low_pivots[0] < i - 79:
+            low_pivots.popleft()
+        while high_pivots and high_pivots[0] < i - 79:
+            high_pivots.popleft()
+        recent_lows = [x for x in low_pivots if np.isfinite(rsi[x])][-2:]
+        recent_highs = [x for x in high_pivots if np.isfinite(rsi[x])][-2:]
+        if len(recent_lows) == 2:
+            a, b = recent_lows
+            bull_regular[i] = float(low[b] < low[a] and rsi[b] > rsi[a])
+            bull_hidden[i] = float(low[b] > low[a] and rsi[b] < rsi[a])
+        if len(recent_highs) == 2:
+            a, b = recent_highs
+            bear_regular[i] = float(high[b] > high[a] and rsi[b] < rsi[a])
+            bear_hidden[i] = float(high[b] < high[a] and rsi[b] > rsi[a])
+        pivots = recent_lows if side[i] == 1 else recent_highs
+        if len(pivots) == 2:
+            a, b = pivots
+            age[i] = i - b
+            gap[i] = rsi[b] - rsi[a]
+    out["rsi_div_bull_regular"] = bull_regular
+    out["rsi_div_bull_hidden"] = bull_hidden
+    out["rsi_div_bear_regular"] = bear_regular
+    out["rsi_div_bear_hidden"] = bear_hidden
+    out["rsi_div_age_bars"] = age
+    out["rsi_pivot_gap"] = gap
+    out["div_with_trade"] = np.where(side == 1, bull_regular, bear_regular)
+    out["div_hidden_with_trade"] = np.where(side == 1, bull_hidden, bear_hidden)
+    out["div_against_trade"] = np.where(side == 1, bear_regular, bull_regular)
+    return out
 
 
 def add_market_features(feat: pd.DataFrame, bars: pd.DataFrame, market_bars: pd.DataFrame | None,
@@ -260,7 +319,7 @@ def random_entry_events(
     rng = np.random.default_rng(hypothesis_seed(seed_key))
     picked: list[pd.DataFrame] = []
     multiplier = int(cfg.get("random_entry_pool_multiplier", 2))
-    for side in (1, -1):
+    for side in tuple(int(x) for x in cfg.get("sides", [1, -1])):
         if side == -1 and tf == "1d":
             continue
         candidates = np.arange(201, len(bars) - 1)
@@ -298,7 +357,7 @@ def random_entry_events(
         rows["swing"] = swing
         rows["swing_stop_atr"] = (bars.close.iloc[chosen].to_numpy() - np.asarray(swing)) * side / rows.atr.to_numpy()
         rows["e200_ahead_atr"] = (rows.e200.to_numpy() - bars.close.iloc[chosen].to_numpy()) * side / rows.atr.to_numpy()
-        for col in (set(cross_lab.DIRECTIONAL) | {"dist_e20_atr"}) & set(rows.columns):
+        for col in (set(cross_lab.DIRECTIONAL) | {"dist_e20_atr", "rsi_pivot_gap"}) & set(rows.columns):
             rows[col] = rows[col].to_numpy(float) * side
         for col in cross_lab.MIRRORED & set(rows.columns):
             rows[col] = rows[col] if side == 1 else 100 - rows[col]
@@ -385,6 +444,8 @@ def _simulate_grid(
     rr = np.array([float(p.get("rr", np.nan)) for p in plans])[None, :]
     trail_mult = np.array([float(p.get("trail_atr", np.nan)) for p in plans])[None, :]
     owner_dist = np.array([float(p.get("e200_atr", np.nan)) for p in plans])[None, :]
+    be_trigger = np.array([float(p.get("be_trigger_r", np.nan)) for p in plans])[None, :]
+    be_cover_costs = np.array([bool(p.get("be_cover_costs", False)) for p in plans])[None, :]
     max_bars = np.array([int(settings["max_bars"].get(str(settings["timeframe"]), settings["max_bars"]["default"])) for _ in plans])[None, :]
     rows, cols = np.indices(shape)
     valid = entry_i >= 0
@@ -402,6 +463,7 @@ def _simulate_grid(
     active = np.zeros(shape, dtype=bool)
     best = entry.copy()
     current_stop = stop.copy()
+    armed = np.zeros(shape, dtype=bool)
     day = bars.index.normalize().to_numpy()
     hm = np.array([x.strftime("%H:%M") for x in bars.index])
     squareoff = (bars["_squareoff"].astype(str).to_numpy() if "_squareoff" in bars
@@ -427,7 +489,7 @@ def _simulate_grid(
         ei = entry_i[R]
         A = active[R] | (valid[R] & (ei == k))
         ex_px, ex_i, ex_rs = exit_price[R], exit_i[R], reason[R]
-        cs, bst, tgt, ot = current_stop[R], best[R], target[R], owner_target[R]
+        cs, bst, tgt, ot, arm = current_stop[R], best[R], target[R], owner_target[R], armed[R]
         sub_shape = A.shape
         if A.any():
             same_day = (sd == -1) | (not long_overnight)
@@ -440,7 +502,17 @@ def _simulate_grid(
             hit_stop = A & np.where(sd > 0, l[k] <= cs, h[k] >= cs)
             if hit_stop.any():
                 px = np.where(sd > 0, np.minimum(o[k], cs), np.maximum(o[k], cs))
-                ex_px[hit_stop], ex_i[hit_stop], ex_rs[hit_stop], A[hit_stop] = px[hit_stop], k, "stop", False
+                stop_reason = np.where(arm, "breakeven", "stop")
+                ex_px[hit_stop], ex_i[hit_stop], ex_rs[hit_stop], A[hit_stop] = (
+                    px[hit_stop], k, stop_reason[hit_stop], False)
+        if A.any():
+            be_mask = A & (plan_exit == "be_e20") & arm
+            ep20 = e20[max(k - 1, 0)]
+            hit_be = be_mask & np.where(sd > 0, l[k] <= ep20, h[k] >= ep20)
+            if hit_be.any():
+                px = np.where(sd > 0, np.minimum(o[k], ep20), np.maximum(o[k], ep20))
+                px = np.broadcast_to(px, sub_shape)
+                ex_px[hit_be], ex_i[hit_be], ex_rs[hit_be], A[hit_be] = px[hit_be], k, "be_e20", False
         if A.any():
             reverse = (ef[k] > es[k]) != (sd > 0)
             ep = e200[max(k - 1, 0)]
@@ -467,6 +539,15 @@ def _simulate_grid(
                 px = np.broadcast_to(px, sub_shape)
                 ex_px[hit], ex_i[hit], ex_rs[hit], A[hit] = px[hit], k, kind, False
         if A.any():
+            trigger = entry[R] + sd * be_trigger * risk[R]
+            arm_now = A & (plan_exit == "be_e20") & ~arm & np.where(sd > 0, h[k] >= trigger, l[k] <= trigger)
+            if arm_now.any():
+                slip_rate = costs[0] + 2 * (events.slippage_bps.to_numpy(float)[R, None]
+                                                - float(settings.get("base_slippage_bps", 5.0))) / 1e4
+                covered = entry[R] + sd * entry[R] * slip_rate
+                new_stop = np.where(be_cover_costs, covered, entry[R])
+                cs = np.where(arm_now, new_stop, cs)
+                arm |= arm_now
             trail_mask = A & (plan_exit == "atr_trail")
             if trail_mask.any():
                 bst = np.where(trail_mask, np.where(sd > 0, np.maximum(bst, h[k]), np.minimum(bst, l[k])), bst)
@@ -476,7 +557,7 @@ def _simulate_grid(
             if timed.any():
                 ex_px[timed], ex_i[timed], ex_rs[timed], A[timed] = c[k], k, "max_bars", False
         exit_price[R], exit_i[R], reason[R] = ex_px, ex_i, ex_rs
-        active[R], current_stop[R], best[R] = A, cs, bst
+        active[R], current_stop[R], best[R], armed[R] = A, cs, bst, arm
         finished = R[~A.any(axis=1) & (last_entry[R] <= k)]
         if len(finished):
             live.difference_update(finished.tolist())
@@ -667,7 +748,7 @@ def _metrics(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def model_group(frame: pd.DataFrame, random_frame: pd.DataFrame, side: int, tf: str, cfg: Mapping[str, Any], workers: int, samples: int,
-                ledger: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, pd.DataFrame]:
+                ledger: list[dict[str, Any]], run_dir: Path | None = None) -> tuple[dict[str, Any] | None, pd.DataFrame]:
     lane = frame[(frame.side == side) & (frame.timeframe == tf)].copy()
     dev, embargo, test = split_by_date(lane, tf, cfg)
     if dev.empty or test.empty:
@@ -738,6 +819,7 @@ def model_group(frame: pd.DataFrame, random_frame: pd.DataFrame, side: int, tf: 
                          zip(features + ["plan_code", "timeframe_minutes"], final.feature_importances_, strict=True)),
                         key=lambda x: -x[1])
     plan_row = dev[dev.plan_id == plan].iloc[0]
+    shap_top = _write_shap_outputs(final, xdev, dev, xtest, test, plan, side, tf, run_dir)
     result = {"rule_id": rule_id, "side": "long" if side == 1 else "short", "timeframe": tf, "plan_id": plan,
               "entry_type": plan_row.get("entry_type", "unknown"), "exit_type": plan_row.get("exit_type", "unknown"),
               "stop_type": plan_row.get("stop_type", "unknown"),
@@ -746,10 +828,67 @@ def model_group(frame: pd.DataFrame, random_frame: pd.DataFrame, side: int, tf: 
               "dev": _metrics(dev[rule_mask]), "test": _metrics(selected), "all_crosses_same_plan_test": _metrics(baseline),
               "random_p_value": p_value, "random_seed": null["seed"], "random_baseline": null_kind,
               "random_pool_outcomes": int(len(random_pool)), "test_mean_r_ci95": ci,
-              "embargo_rows": int(len(embargo)), "feature_importance": importance[:20],
+              "embargo_rows": int(len(embargo)), "feature_importance": importance[:20], "shap_top": shap_top,
               "dev_cv_bins": _bin_reports(dev[take])}
     selected["rule_id"] = rule_id
     return result, selected
+
+
+def _write_shap_outputs(final: Any, xdev: pd.DataFrame, dev: pd.DataFrame, xtest: pd.DataFrame,
+                        test: pd.DataFrame, plan: str, side: int, tf: str,
+                        run_dir: Path | None) -> list[dict[str, Any]]:
+    """Write built-in LightGBM contribution summaries for the chosen plan."""
+    dm = dev.plan_id.eq(plan).to_numpy()
+    tm = test.plan_id.eq(plan).to_numpy()
+    names = list(xdev.columns)
+    dcontrib = (np.asarray(final.predict(xdev.loc[dm], pred_contrib=True), dtype=float)[:, :len(names)]
+                if dm.any() else np.empty((0, len(names))))
+    tcontrib = (np.asarray(final.predict(xtest.loc[tm], pred_contrib=True), dtype=float)[:, :len(names)]
+                if tm.any() else np.empty((0, len(names))))
+    dmean = np.mean(np.abs(dcontrib), axis=0) if len(dcontrib) else np.zeros(len(names))
+    tmean = np.mean(np.abs(tcontrib), axis=0) if len(tcontrib) else np.zeros(len(names))
+    order = np.argsort(-dmean, kind="stable")
+    top = [{"feature": names[j], "mean_abs_shap_dev": float(dmean[j])} for j in order[:15]]
+    if run_dir is None:
+        return top
+    label = "long" if side == 1 else "short"
+    importance = pd.DataFrame({"feature": [names[j] for j in order],
+                               "mean_abs_shap_dev": dmean[order], "mean_abs_shap_test": tmean[order],
+                               "rank": np.arange(1, len(names) + 1)})
+    importance.to_csv(run_dir / f"shap_{label}_{tf}_importance.csv", index=False)
+    dep_rows: list[dict[str, Any]] = []
+    dplan, tplan = dev.loc[dm], test.loc[tm]
+    for j in order[:12]:
+        name = names[j]
+        def numeric_values(series: pd.Series) -> np.ndarray:
+            if isinstance(series.dtype, pd.CategoricalDtype):
+                values = series.cat.codes.to_numpy(float)
+                values[values < 0] = np.nan
+                return values
+            return pd.to_numeric(series, errors="coerce").to_numpy(float)
+        dv = numeric_values(xdev.loc[dm, name])
+        tv = numeric_values(xtest.loc[tm, name])
+        finite = dv[np.isfinite(dv)]
+        edges = np.unique(np.quantile(finite, np.linspace(0, 1, 11))) if len(finite) else np.array([])
+        if len(edges) < 2:
+            edges = np.array([-np.inf, np.inf])
+        else:
+            edges[0], edges[-1] = -np.inf, np.inf
+        for b in range(len(edges) - 1):
+            last = b == len(edges) - 2
+            dsel = np.isfinite(dv) & (dv >= edges[b]) & ((dv <= edges[b + 1]) if last else (dv < edges[b + 1]))
+            tsel = np.isfinite(tv) & (tv >= edges[b]) & ((tv <= edges[b + 1]) if last else (tv < edges[b + 1]))
+            def mean(a: np.ndarray) -> float | None:
+                return float(np.mean(a)) if len(a) else None
+            dep_rows.append({"feature": name, "decile_bin": f"[{edges[b]:.6g}, {edges[b + 1]:.6g}{']' if last else ')'}",
+                             "dev_n": int(dsel.sum()), "dev_mean_feature": mean(dv[dsel]),
+                             "dev_mean_shap": mean(dcontrib[dsel, j]),
+                             "dev_mean_net_r": mean(dplan.net_r.to_numpy(float)[dsel]),
+                             "test_n": int(tsel.sum()), "test_mean_feature": mean(tv[tsel]),
+                             "test_mean_shap": mean(tcontrib[tsel, j]),
+                             "test_mean_net_r": mean(tplan.net_r.to_numpy(float)[tsel])})
+    pd.DataFrame(dep_rows).to_csv(run_dir / f"shap_{label}_{tf}_dependence.csv", index=False)
+    return top
 
 
 def _bin_reports(frame: pd.DataFrame) -> dict[str, Any]:
@@ -828,7 +967,7 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
                     acc[0] += float(g.net_r.sum())
                     acc[1] += int(len(g))
         keep: dict[int, set[str]] = {}
-        for side in (1, -1):
+        for side in tuple(int(x) for x in cfg.get("sides", [1, -1])):
             ranked = sorted(((s / n, plan) for (sd, plan), (s, n) in sums.items()
                              if sd == side and n >= int(cfg["model"]["min_dev_trades"])), reverse=True)
             keep[side] = {plan for _, plan in ranked[:top_k]}
@@ -836,7 +975,7 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
                 ledger.append({"kind": "plan_screen", "side": side, "timeframe": tf, "plan_id": plan,
                                "configuration": json.dumps({"dev_mean_r": mean_r, "rank": rank, "kept": rank < top_k}),
                                "dev_cv_mean_r": mean_r})
-        wanted = keep[1] | keep[-1]
+        wanted = keep.get(1, set()) | keep.get(-1, set())
         if not wanted:
             continue
         cap_c = int(cfg["model"].get("max_events_per_lane", 400_000))
@@ -859,7 +998,8 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
         parts: list[pd.DataFrame] = []
         for p in tf_compact:
             part = _sample(read_compact_unit(p, sorted(wanted)))
-            part = part[((part.side == 1) & part.plan_id.isin(keep[1])) | ((part.side == -1) & part.plan_id.isin(keep[-1]))]
+            part = part[((part.side == 1) & part.plan_id.isin(keep.get(1, set()))) |
+                        ((part.side == -1) & part.plan_id.isin(keep.get(-1, set())))]
             for col, key in (("entry_type", "entry"), ("exit_type", "exit"), ("stop_type", "stop")):
                 part[col] = part.plan_id.map(lambda x: plan_lookup[str(x)][key])
             if not part.empty:
@@ -869,7 +1009,8 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
         for p in tf_legacy:
             for part in _reader(p):
                 part = _sample(part[part.plan_id.isin(wanted)])
-                part = part[((part.side == 1) & part.plan_id.isin(keep[1])) | ((part.side == -1) & part.plan_id.isin(keep[-1]))]
+                part = part[((part.side == 1) & part.plan_id.isin(keep.get(1, set()))) |
+                            ((part.side == -1) & part.plan_id.isin(keep.get(-1, set())))]
                 if part.empty:
                     continue
                 floats = part.select_dtypes(include="float64").columns
@@ -884,10 +1025,12 @@ def phase2(cache_dir: Path, run_dir: Path, cfg: Mapping[str, Any], workers: int,
         random_data = lane_all[lane_all.event_kind == "random"]
         data = lane_all[(lane_all.event_kind == "cross") & lane_all.net_r.notna()]
         context.append(data[["timeframe", "symbol", "net_r"]])
-        for side in (1, -1):
+        for side in tuple(int(x) for x in cfg.get("sides", [1, -1])):
             if side == -1 and tf == "1d":
                 continue
-            rule, rows = model_group(data, random_data, side, tf, cfg, workers, samples, ledger)
+            if data[data.side == side].empty:
+                continue
+            rule, rows = model_group(data, random_data, side, tf, cfg, workers, samples, ledger, run_dir)
             if rule is not None:
                 rule["plans_screened_on_dev"] = len([1 for (sd, _p) in sums if sd == side])
                 rule["plans_kept"] = sorted(keep[side])
@@ -930,6 +1073,24 @@ def write_report(path: Path, summary: Mapping[str, Any], data: pd.DataFrame) -> 
                   f"- Same-plan all-cross test mean R: {r['all_crosses_same_plan_test']['mean_r']}",
                   f"- Random-entry p: {r['random_p_value']:.4g}; BH significant: {r['bh_significant']}",
                   f"- Effective test sample: {r['test']['effective_symbol_dates']} distinct symbol-dates", ""]
+        if r.get("shap_top"):
+            lines += ["#### SHAP explanations", ""]
+            for item in r["shap_top"]:
+                lines.append(f"- {item['feature']}: dev mean |SHAP| {item['mean_abs_shap_dev']:.6g}")
+            dep_path = path.parent / f"shap_{r['side']}_{r['timeframe']}_dependence.csv"
+            if dep_path.exists():
+                dep = pd.read_csv(dep_path)
+                lines += ["", "Best/worst mean net R bins (dev / test):", ""]
+                for feature, group in dep.groupby("feature", sort=False):
+                    valid_dev = group.dropna(subset=["dev_mean_net_r"])
+                    valid_test = group.dropna(subset=["test_mean_net_r"])
+                    db = valid_dev.loc[valid_dev.dev_mean_net_r.idxmax()] if len(valid_dev) else None
+                    dw = valid_dev.loc[valid_dev.dev_mean_net_r.idxmin()] if len(valid_dev) else None
+                    tb = valid_test.loc[valid_test.test_mean_net_r.idxmax()] if len(valid_test) else None
+                    tw = valid_test.loc[valid_test.test_mean_net_r.idxmin()] if len(valid_test) else None
+                    lines.append(f"- {feature}: dev best/worst {db.decile_bin if db is not None else '-'} / "
+                                 f"{dw.decile_bin if dw is not None else '-'}; test best/worst "
+                                 f"{tb.decile_bin if tb is not None else '-'} / {tw.decile_bin if tw is not None else '-'}")
     lines += ["## Per timeframe and stock", ""]
     if summary["selected_test_by_timeframe_stock"]:
         for key, metric in summary["selected_test_by_timeframe_stock"].items():
@@ -996,6 +1157,7 @@ def build_unit(symbol: str, tf: str, cfg: Mapping[str, Any], cache_dir: str, dev
         return {"symbol": symbol, "timeframe": tf, "status": "empty", "bars": len(bars)}
     feat, events = event_features(bars, feature_minutes, tm, daily, cfg, market_bars, market_daily)
     events = eligible_events(events, tf)
+    events = events[events.side.isin([int(x) for x in cfg.get("sides", [1, -1])])].reset_index(drop=True)
     plans = expand_plans(cfg)
     settings = {**cfg["session"], "long_overnight": cfg["long_overnight"], "pullback_max_wait": cfg["pullback_max_wait"],
                 "max_bars": cfg["max_bars"], "timeframe": tf, "base_slippage_bps": cfg["base_slippage_bps"]}

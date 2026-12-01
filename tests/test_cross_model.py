@@ -142,6 +142,105 @@ def test_every_plan_matches_slow_reference():
     np.testing.assert_allclose(got, want, atol=1e-12, rtol=1e-12, equal_nan=True)
 
 
+def _be_e20_case(kind: str):
+    idx = pd.date_range("2026-01-05 14:30", periods=5, freq="15min")
+    bars = pd.DataFrame({"open": [99, 100, 103, 104, 105], "high": [100, 106, 104, 105, 106],
+                         "low": [98, 99, 101, 103, 104], "close": [99, 104, 103, 104, 105],
+                         "volume": 1_000}, index=idx)
+    if kind == "stop":
+        bars.loc[idx[1], "low"] = 94
+    elif kind in {"breakeven", "stop_first"}:
+        bars.loc[idx[2], "low"] = 99
+    elif kind == "squareoff":
+        bars.loc[:, "high"] = 104
+        bars.loc[:, "low"] = 101
+        bars.loc[idx[0], "low"] = 98
+    feat = pd.DataFrame({"atr": 1.0, "e13": 101.0, "e20": [99, 102, 102, 103, 104], "e200": 150.0,
+                         "ef": 101.0, "es": 100.0, "swing": [95.0, np.nan, np.nan, np.nan, np.nan]}, index=idx)
+    events = pd.DataFrame({"i": [0], "side": [1], "slippage_bps": [5.0], "signal": [idx[0]]})
+    plan = [{"plan_id": "be_e20__trig1", "entry": "next_open", "exit": "be_e20",
+             "be_trigger_r": 1.0, "stop": "swing", "swing_offset_atr": 0.0}]
+    cfg = {"pullback_max_wait": 10, "short_last_entry": "14:45", "squareoff": "15:15",
+           "long_overnight": False, "max_bars": {"15m": 20, "default": 20},
+           "timeframe": "15m", "base_slippage_bps": 5.0}
+    return cross_model.simulate_plan_grid_numpy(bars, feat, events, plan, cfg, (.001, .002))
+
+
+@pytest.mark.parametrize(("kind", "reason", "price"), [
+    ("stop", "stop", 95.0),
+    ("breakeven", "breakeven", 100.0),
+    ("be_e20", "be_e20", 102.0),
+    ("stop_first", "breakeven", 100.0),
+    ("squareoff", "squareoff", 104.0),
+])
+def test_be_e20_exit_order_arming_and_prices(kind, reason, price):
+    got = _be_e20_case(kind)
+    assert got.reason[0, 0] == reason
+    assert got.exit[0, 0] == price
+    if kind == "breakeven":
+        assert got.exit_i[0, 0] == 2  # the stop armed on bar 1 only applies from bar 2
+
+
+def test_rsi_divergence_is_confirmed_and_causal():
+    close = np.r_[np.full(10, 100.0), [98, 96, 94, 92, 90],
+                  np.linspace(92, 101, 9), np.linspace(100, 89, 12), np.full(8, 95.0)]
+    idx = pd.date_range("2026-01-05 09:15", periods=len(close), freq="15min")
+    bars = pd.DataFrame({"open": close, "high": close + 1, "low": close - 1,
+                         "close": close, "volume": 1_000}, index=idx)
+    feat = pd.DataFrame(index=idx)
+    side = np.ones(len(bars), dtype=int)
+    got = cross_model.add_rsi_divergence_features(feat, bars, side)
+    second_pivot = 35
+    signal_i = second_pivot + 3
+    assert got.rsi_div_bull_regular.iloc[signal_i] == 1
+    assert got.rsi_div_age_bars.iloc[signal_i] == 3
+    changed = bars.copy()
+    changed.iloc[signal_i + 1:, changed.columns.get_indexer(["high", "low", "close"])] += 500
+    again = cross_model.add_rsi_divergence_features(feat, changed, side)
+    cols = ["rsi_div_bull_regular", "rsi_div_bull_hidden", "rsi_div_bear_regular",
+            "rsi_div_bear_hidden", "rsi_div_age_bars", "rsi_pivot_gap"]
+    np.testing.assert_allclose(got.iloc[signal_i][cols].to_numpy(float),
+                               again.iloc[signal_i][cols].to_numpy(float), equal_nan=True)
+
+
+def test_optional_plan_lists_and_side_filter():
+    cfg = config()
+    cfg["plan_grid"] = {"entry": {"next_open": True},
+                        "exit": {"be_e20_trigger_r": [1.0]},
+                        "stop": {"swing_offset_atr": [0.0]}}
+    assert [p["plan_id"] for p in cross_model.expand_plans(cfg)] == ["next_open__be_e20__trig1__swing__off0"]
+    bars, feat, events = setup_events(cfg)
+    cfg["sides"] = [1]
+    random = cross_model.random_entry_events(bars, feat, events[events.side == 1], "15m", cfg, "side-test")
+    assert set(random.side) <= {1}
+
+
+def test_shap_outputs_use_builtin_contributions(tmp_path):
+    class FakeModel:
+        @staticmethod
+        def predict(x, pred_contrib=False):
+            assert pred_contrib
+            numeric = np.column_stack([x["feature"].to_numpy(float), x["plan_code"].cat.codes.to_numpy(float),
+                                       x["timeframe_minutes"].to_numpy(float)])
+            return np.column_stack([numeric, np.ones(len(x))])
+
+    dev = pd.DataFrame({"plan_id": ["p"] * 20, "net_r": np.linspace(-1, 1, 20)})
+    test = pd.DataFrame({"plan_id": ["p"] * 10, "net_r": np.linspace(-.5, .5, 10)})
+    xdev = pd.DataFrame({"feature": np.arange(20, dtype=float),
+                         "plan_code": pd.Categorical(["p"] * 20, categories=["p"]),
+                         "timeframe_minutes": 15.0})
+    xtest = pd.DataFrame({"feature": np.arange(10, dtype=float),
+                          "plan_code": pd.Categorical(["p"] * 10, categories=["p"]),
+                          "timeframe_minutes": 15.0})
+    top = cross_model._write_shap_outputs(FakeModel(), xdev, dev, xtest, test, "p", 1, "15m", tmp_path)
+    assert top[0]["feature"] == "timeframe_minutes"
+    importance = pd.read_csv(tmp_path / "shap_long_15m_importance.csv")
+    dependence = pd.read_csv(tmp_path / "shap_long_15m_dependence.csv")
+    assert list(importance.columns) == ["feature", "mean_abs_shap_dev", "mean_abs_shap_test", "rank"]
+    assert {"dev_n", "dev_mean_shap", "dev_mean_net_r", "test_n", "test_mean_shap",
+            "test_mean_net_r"} <= set(dependence.columns)
+
+
 @pytest.mark.skipif(not torch_status().get("usable"), reason="CUDA unavailable")
 def test_torch_and_numpy_plan_grid_match():
     cfg = config()
@@ -250,4 +349,6 @@ def test_tiny_end_to_end_cli_writes_owner_outputs(tmp_path, monkeypatch):
     assert result["hypotheses_tried"] > 0
     for name in ("report.md", "summary.json", "ledger.csv"):
         assert (run / name).exists() and (run / name).stat().st_size > 0
+    assert (run / "shap_long_15m_importance.csv").exists()
+    assert (run / "shap_long_15m_dependence.csv").exists()
     assert "RELIANCE" in (run / "report.md").read_text(encoding="utf-8")
