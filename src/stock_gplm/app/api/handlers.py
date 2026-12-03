@@ -28,7 +28,7 @@ from ..recommend import Recommendation, recommend_all
 from ..strategy_library import StrategyConfigError, StrategyLibrary
 from ..supervisor import PROCESS_NAMES
 from .. import strategy_dsl
-from .auth import TokenStore, ensure_users_file, verify_password
+from .auth import TokenStore, ensure_users_file, user_role, verify_password
 
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -142,10 +142,6 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         if method != "POST":
             return _json(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
         return _login(request, context, headers)
-    if path == "/api/v1/pair":
-        if method != "POST":
-            return _json(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
-        return _pair_device(request, context, headers)
     confirmation_match = _CONFIRM_PATH.fullmatch(path)
     action_token = query.get("token", "") if confirmation_match else ""
     device_id = _device_identity(
@@ -156,6 +152,13 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     )
     if action_token and confirmation_match and _valid_action_token(context, confirmation_match.group(1), action_token):
         device_id = "ntfy-action"
+    role = _device_role(context.token_store, device_id)
+    if role == "viewer" and not _viewer_request_allowed(method, path):
+        return _json(403, {"error": "forbidden_viewer"})
+    if path == "/api/v1/pair":
+        if method != "POST":
+            return _json(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
+        return _pair_device(request, context, headers)
     # The /app/* pages are static HTML with no data in them; a browser cannot send a
     # Bearer header when it navigates, so they load without one and every /api/ call
     # they make still needs the token (owner, 30 Nov: the pages were unreachable).
@@ -350,9 +353,12 @@ def _login(request: Mapping[str, Any], context: ApiContext, headers: Mapping[str
         _audit(context, "login", "login", {"username": username}, "failure", response)
         return response
     user_agent = " ".join(headers.get("user-agent", "").split())[:80]
-    token, device = context.token_store.create(f"login:{username} {user_agent}".strip())
+    role = user_role(users_path, username) or "viewer"
+    token, device = context.token_store.create(
+        f"login:{username} {user_agent}".strip(), role=role
+    )
     device["last_seen"] = device["last_used"]
-    response = _json(201, {"token": token, "device": device})
+    response = _json(201, {"token": token, "device": device, "role": role})
     _audit(context, str(device["id"]), "login", {"username": username}, "success", _json(201, {"device": device}))
     return response
 
@@ -2160,6 +2166,23 @@ def _device_identity(
     if request is not None and not _request_peer_is_loopback(request):
         return None
     return f"tailscale:{login}"
+
+
+def _device_role(store: TokenStore, device_id: str | None) -> str:
+    """Treat legacy tokens and non-token identities as owners."""
+
+    if device_id is None or str(device_id).startswith(("tailscale:", "ntfy-")):
+        return "owner"
+    resolver = getattr(store, "role_for_identity", None)
+    return str(resolver(device_id)) if callable(resolver) else "owner"
+
+
+def _viewer_request_allowed(method: str, path: str) -> bool:
+    """Central viewer allowlist: API reads and login only; writes default deny."""
+
+    return (method == "GET" and path.startswith("/api/v1/")) or (
+        method == "POST" and path == "/api/v1/login"
+    )
 
 
 def _request_peer_is_loopback(request: Mapping[str, Any]) -> bool:

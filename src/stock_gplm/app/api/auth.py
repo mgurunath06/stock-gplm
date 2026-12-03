@@ -16,6 +16,7 @@ _PAIRING_TTL = timedelta(minutes=10)
 _PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _DEFAULT_USERNAME = "gurunath"
 _DEFAULT_PASSWORD = "gurunath@123"
+_ROLES = {"owner", "viewer"}
 
 
 class TokenStore:
@@ -24,13 +25,17 @@ class TokenStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
 
-    def create(self, name: str) -> tuple[str, dict[str, Any]]:
+    def create(self, name: str, *, role: str = "owner") -> tuple[str, dict[str, Any]]:
         if not name.strip():
             raise ValueError("token name is required")
+        normalized_role = _role(role, default="owner")
         document = self._load()
-        token, record = self._create_record(document, name.strip())
+        token, record = self._create_record(document, name.strip(), role=normalized_role)
         self._save(document)
-        return token, {key: record[key] for key in ("id", "name", "created", "last_used", "revoked")}
+        return token, {
+            key: record[key]
+            for key in ("id", "name", "role", "created", "last_used", "revoked")
+        }
 
     def create_pairing_code(self, *, now: datetime | None = None) -> dict[str, Any]:
         """Create a ten-minute, single-use code without persisting its clear value."""
@@ -84,7 +89,10 @@ class TokenStore:
         matched["used_at"] = _iso(current)
         token, token_record = self._create_record(document, device_name.strip(), now=current)
         self._save(document)
-        public = {key: token_record[key] for key in ("id", "name", "created", "last_used", "revoked")}
+        public = {
+            key: token_record[key]
+            for key in ("id", "name", "role", "created", "last_used", "revoked")
+        }
         public["last_seen"] = public["last_used"]
         return token, public
 
@@ -93,7 +101,11 @@ class TokenStore:
 
         rows = []
         for record in self._load()["tokens"]:
-            row = {key: record.get(key) for key in ("id", "name", "created", "last_used", "revoked")}
+            row = {
+                key: record.get(key)
+                for key in ("id", "name", "created", "last_used", "revoked")
+            }
+            row["role"] = _role(record.get("role"), default="owner")
             row["last_seen"] = row["last_used"]
             rows.append(row)
         return rows
@@ -141,6 +153,14 @@ class TokenStore:
         self._save(document)
         return str(matched["id"])
 
+    def role_for_identity(self, token_id: str) -> str:
+        """Resolve a device role; legacy token records remain owners."""
+
+        for record in self._load()["tokens"]:
+            if hmac.compare_digest(str(record.get("id", "")), str(token_id)):
+                return _role(record.get("role"), default="owner")
+        return "owner"
+
     def _load(self) -> dict[str, Any]:
         try:
             document = json.loads(self.path.read_text(encoding="utf-8"))
@@ -159,6 +179,7 @@ class TokenStore:
         name: str,
         *,
         now: datetime | None = None,
+        role: str = "owner",
     ) -> tuple[str, dict[str, Any]]:
         token_id = secrets.token_hex(8)
         secret = secrets.token_urlsafe(32)
@@ -167,6 +188,7 @@ class TokenStore:
         record = {
             "id": token_id,
             "name": name,
+            "role": _role(role, default="owner"),
             "created": _iso(_utc(now)),
             "last_used": None,
             "revoked": False,
@@ -204,11 +226,17 @@ def ensure_users_file(path: str | Path) -> None:
 
     target = Path(path)
     if not target.exists():
-        set_password(target, _DEFAULT_USERNAME, _DEFAULT_PASSWORD)
+        set_password(target, _DEFAULT_USERNAME, _DEFAULT_PASSWORD, role="owner")
 
 
-def set_password(path: str | Path, username: str, password: str) -> None:
-    """Create or replace one case-insensitive web login."""
+def set_password(
+    path: str | Path,
+    username: str,
+    password: str,
+    *,
+    role: str | None = None,
+) -> None:
+    """Create or replace one case-insensitive web login and its role."""
 
     target = Path(path)
     normalized = username.strip().casefold()
@@ -217,9 +245,21 @@ def set_password(path: str | Path, username: str, password: str) -> None:
     if not password:
         raise ValueError("password is required")
     document = _load_users(target)
+    existing = next(
+        (
+            item for item in document["users"]
+            if str(item.get("username", "")).strip().casefold() == normalized
+        ),
+        None,
+    )
+    normalized_role = _role(
+        role if role is not None else (existing or {}).get("role"),
+        default="owner" if existing is not None else "viewer",
+    )
     salt = secrets.token_bytes(16)
     record = {
         "username": normalized,
+        "role": normalized_role,
         "salt": salt.hex(),
         "hash": _derive(password, salt).hex(),
         "iterations": _ITERATIONS,
@@ -257,6 +297,19 @@ def verify_password(path: str | Path, username: str, password: str) -> bool:
         dummy = _derive(password, b"stock-gplm-login")
         hmac.compare_digest(dummy, bytes(len(dummy)))
     return matched
+
+
+def user_role(path: str | Path, username: str) -> str | None:
+    """Return a web user's role; missing legacy roles migrate as owner."""
+
+    ensure_users_file(path)
+    normalized = username.strip().casefold()
+    for record in _load_users(Path(path))["users"]:
+        if hmac.compare_digest(
+            str(record.get("username", "")).strip().casefold(), normalized
+        ):
+            return _role(record.get("role"), default="owner")
+    return None
 
 
 def _load_users(path: Path) -> dict[str, Any]:
@@ -309,11 +362,53 @@ def _pairing_hash(code: str, salt: bytes) -> str:
     return hashlib.sha256(salt + code.strip().encode("utf-8")).hexdigest()
 
 
+def _role(value: Any, *, default: str) -> str:
+    normalized = str(value or default).strip().casefold()
+    if normalized not in _ROLES:
+        raise ValueError(f"role must be one of: {', '.join(sorted(_ROLES))}")
+    return normalized
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Manage web users without exposing clear passwords in the registry."""
+
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m stock_gplm.app.api.auth")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    set_user = subparsers.add_parser("set-user", help="create or update a web user")
+    set_user.add_argument("username")
+    set_user.add_argument("password")
+    set_user.add_argument("--role", choices=sorted(_ROLES), default="viewer")
+    set_user.add_argument(
+        "--users-file",
+        type=Path,
+        default=None,
+    )
+    args = parser.parse_args(argv)
+    if args.users_file is None:
+        configured = os.environ.get("GPLM_WEB_USERS_FILE")
+        if configured:
+            args.users_file = Path(configured)
+        else:
+            from ..receiver import control_home
+
+            args.users_file = control_home() / "web-users.json"
+    set_password(args.users_file, args.username, args.password, role=args.role)
+    print(f"updated {args.username.strip().casefold()} as {args.role} in {args.users_file}")
+    return 0
+
+
 __all__ = [
     "TokenStore",
     "create_token",
     "ensure_users_file",
     "revoke_token",
     "set_password",
+    "user_role",
     "verify_password",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
