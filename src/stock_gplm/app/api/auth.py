@@ -14,6 +14,8 @@ from typing import Any
 _ITERATIONS = 600_000
 _PAIRING_TTL = timedelta(minutes=10)
 _PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+_DEFAULT_USERNAME = "gurunath"
+_DEFAULT_PASSWORD = "gurunath@123"
 
 
 class TokenStore:
@@ -197,6 +199,90 @@ def revoke_token(path: str | Path, token_id: str) -> bool:
     return TokenStore(path).revoke(token_id)
 
 
+def ensure_users_file(path: str | Path) -> None:
+    """Create the web-user registry with the owner's default account once."""
+
+    target = Path(path)
+    if not target.exists():
+        set_password(target, _DEFAULT_USERNAME, _DEFAULT_PASSWORD)
+
+
+def set_password(path: str | Path, username: str, password: str) -> None:
+    """Create or replace one case-insensitive web login."""
+
+    target = Path(path)
+    normalized = username.strip().casefold()
+    if not normalized:
+        raise ValueError("username is required")
+    if not password:
+        raise ValueError("password is required")
+    document = _load_users(target)
+    salt = secrets.token_bytes(16)
+    record = {
+        "username": normalized,
+        "salt": salt.hex(),
+        "hash": _derive(password, salt).hex(),
+        "iterations": _ITERATIONS,
+    }
+    users = [
+        item for item in document["users"]
+        if str(item.get("username", "")).strip().casefold() != normalized
+    ]
+    users.append(record)
+    document["users"] = users
+    _save_users(target, document)
+
+
+def verify_password(path: str | Path, username: str, password: str) -> bool:
+    """Verify a web login while performing a password hash for unknown users too."""
+
+    ensure_users_file(path)
+    normalized = username.strip().casefold()
+    matched = False
+    performed_hash = False
+    for record in _load_users(Path(path))["users"]:
+        try:
+            salt = bytes.fromhex(str(record["salt"]))
+            expected = bytes.fromhex(str(record["hash"]))
+            iterations = int(record.get("iterations", _ITERATIONS))
+            actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+            same_user = hmac.compare_digest(
+                str(record.get("username", "")).strip().casefold(), normalized
+            )
+            matched = (hmac.compare_digest(actual, expected) and same_user) or matched
+            performed_hash = True
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not performed_hash:
+        dummy = _derive(password, b"stock-gplm-login")
+        hmac.compare_digest(dummy, bytes(len(dummy)))
+    return matched
+
+
+def _load_users(path: Path) -> dict[str, Any]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": 1, "users": []}
+    if (
+        not isinstance(document, dict)
+        or document.get("version") != 1
+        or not isinstance(document.get("users"), list)
+    ):
+        raise ValueError(f"invalid web user store: {path}")
+    return document
+
+
+def _save_users(path: Path, document: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
+
+
 def _derive(secret: str, salt: bytes) -> bytes:
     return hashlib.pbkdf2_hmac("sha256", secret.encode("utf-8"), salt, _ITERATIONS)
 
@@ -223,4 +309,11 @@ def _pairing_hash(code: str, salt: bytes) -> str:
     return hashlib.sha256(salt + code.strip().encode("utf-8")).hexdigest()
 
 
-__all__ = ["TokenStore", "create_token", "revoke_token"]
+__all__ = [
+    "TokenStore",
+    "create_token",
+    "ensure_users_file",
+    "revoke_token",
+    "set_password",
+    "verify_password",
+]

@@ -1,10 +1,11 @@
 """Run the Stock GPLM read API with Python's standard-library HTTP server."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 from threading import Thread
 import time
@@ -17,12 +18,25 @@ from ..receiver import control_home, event_log_path
 from ..settings import load
 from ..strategy_library import StrategyLibrary
 from ..universe import LiveUniverse
-from .auth import TokenStore
+from .auth import TokenStore, ensure_users_file
 from .handlers import ApiContext, handle
 from .worker import ApiWorker
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _trusted_tailscale_logins(api: Mapping[str, Any]) -> list[str]:
+    configured: Any
+    if "GPLM_TRUSTED_TAILSCALE_LOGINS" in os.environ:
+        configured = os.environ["GPLM_TRUSTED_TAILSCALE_LOGINS"].split(",")
+    else:
+        configured = api.get("trusted_tailscale_logins", ["m.gurunath@gmail.com"])
+        if configured is None:
+            configured = ["m.gurunath@gmail.com"]
+        if isinstance(configured, str):
+            configured = configured.split(",")
+    return [str(item).strip() for item in configured if str(item).strip()]
 
 
 class ApiServer(ThreadingHTTPServer):
@@ -104,6 +118,8 @@ def build_context(
     if isinstance(raw_allowed, str):
         raw_allowed = (raw_allowed,)
     allowed = tuple(str(item) for item in raw_allowed if str(item).strip())
+    users_path = home / "web-users.json"
+    ensure_users_file(users_path)
     return ApiContext(
         event_log or EventLog(event_log_path()),
         library,
@@ -112,7 +128,9 @@ def build_context(
         supervisor_client=supervisor_client,
         public_base_url=public_base_url,
         allowed_origins=allowed,
+        trusted_tailscale_logins=_trusted_tailscale_logins(api),
         universe=LiveUniverse(settings.home),
+        users_path=users_path,
     )
 
 

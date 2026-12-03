@@ -53,6 +53,20 @@ class Stream:
         self.latest: dict[tuple[str, str], dict[str, Any]] = {}
         self.state = {"state": "CONNECTING", "since": now(), "reconnects": 0, "lines": 0, "last_line": None}
         self._stop = False
+        self._stop_event = threading.Event()
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    def stop(self) -> None:
+        """Stop reconnecting and interrupt the active SSH stream, if any."""
+
+        self._stop = True
+        self._stop_event.set()
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
 
     def _accept(self, line: str) -> bool:
         try:
@@ -70,11 +84,15 @@ class Stream:
     def run(self) -> None:
         while not self._stop:
             cmd = f"tail -c +{self.offset + 1} -F {self.remote_file} 2>/dev/null"
+            p: subprocess.Popen[bytes] | None = None
             try:
                 p = subprocess.Popen(SSH + [cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                self._proc = p
+                if self._stop:
+                    p.terminate()
                 self.state.update(state="CONNECTED", since=now())
                 buf = b""
-                while True:
+                while not self._stop:
                     chunk = p.stdout.read1(65536) if hasattr(p.stdout, "read1") else p.stdout.read(1)
                     if not chunk:
                         break
@@ -89,12 +107,17 @@ class Stream:
                             self.on_line(decoded)
                             self.state["lines"] += 1
                             self.state["last_line"] = now()
-                p.wait(timeout=5)
+                p.wait(timeout=1 if self._stop else 5)
             except Exception as exc:  # noqa: BLE001
                 self.state["error"] = str(exc)[:120]
+            finally:
+                if self._proc is p:
+                    self._proc = None
+            if self._stop:
+                return
             self.state.update(state="RECONNECTING", since=now())
             self.state["reconnects"] += 1
-            time.sleep(5)
+            self._stop_event.wait(5)
 
 
 def read_reconciled_bars(path: Path) -> dict[tuple[str, str], dict[str, Any]]:

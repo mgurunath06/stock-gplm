@@ -118,5 +118,6 @@ def test_order_button_only_builds_copyable_ticket() -> None:
     page = (Path(__file__).parents[2] / "src/stock_gplm/app/static/stock.html").read_text(encoding="utf-8")
     assert "function buildOrderTicket" in page
     assert "navigator.clipboard.writeText" in page
-    assert "method:'POST'" not in page and 'method:"POST"' not in page
+    assert page.count("method:'POST'") == 1
+    assert "fetch('/api/v1/login',{method:'POST'" in page
     assert "It never places an order" in page

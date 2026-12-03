@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import threading
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -63,20 +64,53 @@ def run_receiver(
     *,
     day: str | None = None,
     stream_factory: Callable[[str, Callable[[str], None]], Any] = Stream,
+    clock: Callable[[], datetime] | None = None,
+    poll_seconds: float = 30.0,
+    rollover_time: str = "08:40",
+    stop_event: threading.Event | None = None,
 ) -> None:
-    session = day or datetime.now(IST).date().isoformat()
-    lines = 0
+    clock = clock or (lambda: datetime.now(IST))
+    stop_event = stop_event or threading.Event()
+    rollover_at = datetime.strptime(rollover_time, "%H:%M").time()
 
-    def on_line(line: str) -> None:
-        nonlocal lines
-        seq = append_reconciled_line(log, line)
-        lines += 1
-        log.set_process_status("receiver", {
-            "state": "running", "session": session, "lines": lines, "last_bar_seq": seq,
-        })
+    def ist_now() -> datetime:
+        current = clock()
+        return current.replace(tzinfo=IST) if current.tzinfo is None else current.astimezone(IST)
 
-    log.set_process_status("receiver", {"state": "connecting", "session": session, "lines": 0})
-    stream_factory(f"~/gplm-live/data/{session}/bars.jsonl", on_line).run()
+    session = day or ist_now().date().isoformat()
+
+    def start_stream(stream_session: str) -> tuple[Any, threading.Thread]:
+        line_count = 0
+
+        def on_line(line: str) -> None:
+            nonlocal line_count
+            seq = append_reconciled_line(log, line)
+            line_count += 1
+            if stream_session == session:
+                log.set_process_status("receiver", {
+                    "state": "running", "session": stream_session, "lines": line_count, "last_bar_seq": seq,
+                })
+
+        log.set_process_status("receiver", {"state": "connecting", "session": stream_session, "lines": 0})
+        stream = stream_factory(f"~/gplm-live/data/{stream_session}/bars.jsonl", on_line)
+        thread = threading.Thread(target=stream.run, daemon=True, name=f"receiver-{stream_session}")
+        thread.start()
+        return stream, thread
+
+    stream, thread = start_stream(session)
+    try:
+        while not stop_event.wait(poll_seconds):
+            current = ist_now()
+            new_session = current.date().isoformat()
+            if day is not None or new_session <= session or current.time() < rollover_at:
+                continue
+            stream.stop()
+            thread.join(timeout=5.0)
+            session = new_session
+            stream, thread = start_stream(session)
+    finally:
+        stream.stop()
+        thread.join(timeout=5.0)
 
 
 def main() -> int:

@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
+import ipaddress
 import json
+import math
 from pathlib import Path
 import re
 import secrets
@@ -26,7 +28,7 @@ from ..recommend import Recommendation, recommend_all
 from ..strategy_library import StrategyConfigError, StrategyLibrary
 from ..supervisor import PROCESS_NAMES
 from .. import strategy_dsl
-from .auth import TokenStore
+from .auth import TokenStore, ensure_users_file, verify_password
 
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -50,6 +52,8 @@ _DEVICE_REVOKE_PATH = re.compile(r"^/api/v1/devices/([^/]+)/revoke$")
 _CONFIRM_TTL = timedelta(minutes=2)
 _PAIR_RATE_WINDOW = timedelta(minutes=1)
 _PAIR_RATE_LIMIT = 5
+_LOGIN_RATE_WINDOW = timedelta(minutes=15)
+_LOGIN_RATE_LIMIT = 5
 _READINESS_STEPS = ("SERVICE_UP", "AUTHENTICATED", "SUBSCRIBED", "FIRST_DATA_RECEIVED")
 
 
@@ -64,11 +68,16 @@ class ApiContext:
     notifier: Any = None
     public_base_url: str = "http://127.0.0.1:8766"
     allowed_origins: tuple[str, ...] = ()
+    trusted_tailscale_logins: list[str] = field(
+        default_factory=lambda: ["m.gurunath@gmail.com"]
+    )
     csrf_tokens: dict[str, str] = field(default_factory=dict)
     recommendation_provider: Callable[[], Iterable[Mapping[str, Any]]] | None = None
     universe: Any = None
     after_response: list[Callable[[], None]] = field(default_factory=list)
     pair_attempts: dict[str, list[datetime]] = field(default_factory=dict)
+    login_failures: list[datetime] = field(default_factory=list)
+    users_path: Path | None = None
 
 
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -129,13 +138,22 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         return 200, JSON_HEADERS.copy(), _openapi_path().read_bytes()
 
     headers = _headers(request)
+    if path == "/api/v1/login":
+        if method != "POST":
+            return _json(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
+        return _login(request, context, headers)
     if path == "/api/v1/pair":
         if method != "POST":
             return _json(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
         return _pair_device(request, context, headers)
     confirmation_match = _CONFIRM_PATH.fullmatch(path)
     action_token = query.get("token", "") if confirmation_match else ""
-    device_id = _device_identity(headers, context.token_store)
+    device_id = _device_identity(
+        headers,
+        context.token_store,
+        trusted_tailscale_logins=context.trusted_tailscale_logins,
+        request=request,
+    )
     if action_token and confirmation_match and _valid_action_token(context, confirmation_match.group(1), action_token):
         device_id = "ntfy-action"
     # The /app/* pages are static HTML with no data in them; a browser cannot send a
@@ -295,6 +313,47 @@ def _pair_device(request: Mapping[str, Any], context: ApiContext, headers: Mappi
     response = _json(201, {"token": token, "device": device})
     _audit(context, str(device["id"]), "device_pair", {"device_name": device_name}, "paired",
            _json(201, {"device": device}))
+    return response
+
+
+def _login(request: Mapping[str, Any], context: ApiContext, headers: Mapping[str, str]) -> Response:
+    now = _now(context)
+    failures = [stamp for stamp in context.login_failures if now - stamp < _LOGIN_RATE_WINDOW]
+    context.login_failures[:] = failures
+    username = ""
+    if headers.get("content-type", "").partition(";")[0].strip().casefold() != "application/json":
+        response = _json(415, {"error": "unsupported_media_type"})
+        _audit(context, "login", "login", {"username": username}, "failure", response)
+        return response
+    try:
+        body = _body(request)
+        username = str(body.get("username", "")).strip().casefold()
+        password = str(body.get("password", ""))
+    except (TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        response = _json(400, {"error": "invalid_json"})
+        _audit(context, "login", "login", {"username": username}, "failure", response)
+        return response
+    if len(failures) >= _LOGIN_RATE_LIMIT:
+        retry_after = max(1, math.ceil((_LOGIN_RATE_WINDOW - (now - failures[0])).total_seconds()))
+        response = _json(
+            429,
+            {"error": "too_many_attempts", "retry_after_seconds": retry_after},
+            {"Retry-After": str(retry_after)},
+        )
+        _audit(context, "login", "login", {"username": username}, "rate_limited", response)
+        return response
+    users_path = context.users_path or context.token_store.path.with_name("web-users.json")
+    ensure_users_file(users_path)
+    if not verify_password(users_path, username, password):
+        context.login_failures.append(now)
+        response = _json(401, {"error": "invalid_login"})
+        _audit(context, "login", "login", {"username": username}, "failure", response)
+        return response
+    user_agent = " ".join(headers.get("user-agent", "").split())[:80]
+    token, device = context.token_store.create(f"login:{username} {user_agent}".strip())
+    device["last_seen"] = device["last_used"]
+    response = _json(201, {"token": token, "device": device})
+    _audit(context, str(device["id"]), "login", {"username": username}, "success", _json(201, {"device": device}))
     return response
 
 
@@ -2076,14 +2135,47 @@ def _headers(request: Mapping[str, Any]) -> dict[str, str]:
     return {str(key).casefold(): str(value) for key, value in dict(request.get("headers") or {}).items()}
 
 
-def _device_identity(headers: Mapping[str, str], store: TokenStore) -> str | None:
+def _device_identity(
+    headers: Mapping[str, str],
+    store: TokenStore,
+    *,
+    trusted_tailscale_logins: Iterable[str] = (),
+    request: Mapping[str, Any] | None = None,
+) -> str | None:
     scheme, _, token = headers.get("authorization", "").partition(" ")
-    if scheme.casefold() != "bearer":
+    identity: str | None = None
+    if scheme.casefold() == "bearer":
+        verifier = getattr(store, "verify_identity", None)
+        if callable(verifier):
+            identity = verifier(token.strip())
+        elif store.verify(token.strip()):
+            identity = "authenticated-device"
+    if identity is not None:
+        return identity
+
+    login = headers.get("tailscale-user-login", "").strip()
+    trusted = {str(item).strip().casefold() for item in trusted_tailscale_logins if str(item).strip()}
+    if not login or login.casefold() not in trusted:
         return None
-    verifier = getattr(store, "verify_identity", None)
-    if callable(verifier):
-        return verifier(token.strip())
-    return "authenticated-device" if store.verify(token.strip()) else None
+    if request is not None and not _request_peer_is_loopback(request):
+        return None
+    return f"tailscale:{login}"
+
+
+def _request_peer_is_loopback(request: Mapping[str, Any]) -> bool:
+    """Trust proxy identity only from loopback; missing peer data relies on loopback API binding."""
+
+    for field_name in ("remote_addr", "client"):
+        if field_name not in request:
+            continue
+        value = request.get(field_name)
+        if isinstance(value, (tuple, list)):
+            value = value[0] if value else ""
+        try:
+            return ipaddress.ip_address(str(value).strip()).is_loopback
+        except ValueError:
+            return False
+    return True
 
 
 def _origin_allowed(headers: Mapping[str, str], context: ApiContext) -> bool:
