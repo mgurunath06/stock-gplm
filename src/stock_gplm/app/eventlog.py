@@ -7,7 +7,7 @@ writer with the other process writers and readers.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, time
 import json
@@ -164,6 +164,10 @@ class EventLog:
                 created_at TEXT NOT NULL,
                 payload TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_events_kind_created_at
+                ON events(kind, created_at);
+            CREATE INDEX IF NOT EXISTS idx_events_created_at
+                ON events(created_at);
             """
         )
 
@@ -365,6 +369,46 @@ class EventLog:
             )
             for row in rows
         ]
+
+    def by_kind(
+        self,
+        kinds: Sequence[str],
+        *,
+        created_at_min: str | None = None,
+        limit: int | None = None,
+    ) -> list[Event]:
+        """Events of the selected kinds, ordered by sequence, optionally bounded by creation time."""
+
+        if limit is not None and limit < 0:
+            raise ValueError("limit must not be negative")
+        if not kinds:
+            return []
+        placeholders = ", ".join("?" for _ in kinds)
+        sql = f"SELECT seq, kind, created_at, payload FROM events WHERE kind IN ({placeholders})"
+        parameters: list[Any] = list(kinds)
+        if created_at_min is not None:
+            sql += " AND created_at >= ?"
+            parameters.append(created_at_min)
+        sql += " ORDER BY seq"
+        if limit is not None:
+            sql += " LIMIT ?"
+            parameters.append(limit)
+        rows = self._connection.execute(sql, parameters).fetchall()
+        return [
+            Event(
+                seq=int(row["seq"]),
+                kind=str(row["kind"]),
+                created_at=str(row["created_at"]),
+                payload=json.loads(row["payload"]),
+            )
+            for row in rows
+        ]
+
+    def max_seq(self) -> int:
+        """Return the largest event sequence, or zero for an empty log."""
+
+        row = self._connection.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()
+        return int(row[0])
 
     def compact(self, now: datetime) -> int:
         """Delete bar versions older than the newest 30 represented trading days.

@@ -407,13 +407,20 @@ def filter_today_signals(
 def today(context: ApiContext, query: Mapping[str, str]) -> Response:
     """Return the bounded, local-only data needed by the Today page."""
 
-    day = (context.today or datetime.now(IST).date()).isoformat()
-    all_events = context.event_log.tail(0)
-    bars = _today_bars(all_events, day)
+    day_str = (context.today or datetime.now(IST).date()).isoformat()
+    day = day_str
+    bar_events = context.event_log.by_kind(("bar", "bar_correction"), created_at_min=day_str)
+    signal_events = context.event_log.by_kind(("signal",))
+    outcome_events = context.event_log.by_kind(("outcome",))
+    alert_events = context.event_log.by_kind(("alert",))
+    readiness_events = context.event_log.by_kind(("readiness",))
+    sector_events = context.event_log.by_kind(("sector",), created_at_min=day_str)
+    drift_events = context.event_log.by_kind(("drift",))
+    bars = _today_bars(bar_events, day)
     universe = _today_universes(context, day)
     symbols = _selected_symbols(query, universe)
     raw_signals = [
-        _signal(event) for event in all_events
+        _signal(event) for event in signal_events
         if event.kind == "signal" and _event_day(_signal(event), event.created_at) == day
     ]
     timeframes = _csv_values(query.get("timeframes", query.get("tf", "")))
@@ -424,24 +431,24 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
         symbol = _symbol(row)
         signal_counts[symbol] = signal_counts.get(symbol, 0) + 1
     outcomes = [
-        event for event in all_events
+        event for event in outcome_events
         if event.kind == "outcome" and _event_day(_inner(event) or {}, event.created_at) == day
     ]
-    closed_keys = {str(event.payload.get("key", "")) for event in all_events if event.kind == "outcome"}
-    alerts = [event for event in all_events if event.kind == "alert"
+    closed_keys = {str(event.payload.get("key", "")) for event in outcome_events if event.kind == "outcome"}
+    alerts = [event for event in alert_events if event.kind == "alert"
               and _event_day(_inner(event) or {}, event.created_at) == day]
     return _json(200, {
         "date": day,
-        "readiness": _readiness_summary(all_events),
+        "readiness": _readiness_summary(readiness_events),
         "watchlists": universe,
         "indices": [_index_summary(name, aliases, bars) for name, aliases in (
             ("NIFTY 50", ("NIFTY", "NIFTY50", "NIFTY 50")),
             ("BANK NIFTY", ("BANKNIFTY", "NIFTYBANK", "NIFTY BANK", "BANK NIFTY")),
         )],
         "breadth": _breadth(bars, symbols),
-        "sectors": _sector_summaries(all_events, bars, signal_counts, day),
+        "sectors": _sector_summaries(sector_events, bars, signal_counts, day),
         "signals": signal_rows,
-        "decisions": _decision_rows(context, all_events),
+        "decisions": _decision_rows(context, drift_events),
         "numbers": {
             "signals": len(raw_signals),
             "paper_trades": len(outcomes),
@@ -455,7 +462,7 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
 def signals(context: ApiContext, query: Mapping[str, str]) -> Response:
     day = (context.today or datetime.now(IST).date()).isoformat()
     rows = []
-    for event in context.event_log.tail(0):
+    for event in context.event_log.by_kind(("signal",)):
         if event.kind != "signal":
             continue
         row = _signal(event)
@@ -475,7 +482,7 @@ def alerts(context: ApiContext, query: Mapping[str, str]) -> Response:
         limit = min(100, max(1, int(query.get("limit", "50"))))
     except ValueError:
         return _json(400, {"error": "cursor and limit must be integers"})
-    rows = _alert_history(context.event_log.tail(0))
+    rows = _alert_history(context.event_log.by_kind(("alert", "signal", "outcome", "note")))
     if cursor is not None:
         rows = [row for row in rows if int(row["seq"]) < cursor]
     rows = [row for row in rows if _alert_filter(row, query)]
@@ -941,7 +948,7 @@ def strategies(context: ApiContext) -> Response:
     inventory = context.strategy_library.load(record=False)
     saved = context.strategy_library.state().get("strategies") or {}
     outcomes: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
-    for event in context.event_log.tail(0):
+    for event in context.event_log.by_kind(("outcome",)):
         payload = _inner(event)
         if event.kind == "outcome" and isinstance(payload, Mapping):
             key = (str(payload.get("strategy_id", payload.get("strategy", ""))),
