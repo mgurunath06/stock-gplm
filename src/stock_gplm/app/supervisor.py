@@ -221,7 +221,7 @@ class Supervisor:
         if not force and observed_at < self._next_status_at:
             return
         for name, child in self._children.items():
-            self._event_log.set_process_status(name, self._status(child), now=observed_at)
+            self._event_log.set_process_status(f"supervisor:{name}", self._status(child), now=observed_at)
         self._next_status_at = observed_at + timedelta(seconds=self._status_interval)
 
     @staticmethod

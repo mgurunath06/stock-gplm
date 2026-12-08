@@ -108,3 +108,23 @@
 - No live service, WebSocket, cloud stream, or REST request was started; all feed and reconciliation coverage used fakes and workspace-local SQLite files.
 - `%APPDATA%\stock-gplm\supervisor-events.sqlite3` was not opened or changed. No provider/raw file was edited.
 - No git command was run. None of the owner-protected files listed in the S66b card was edited.
+
+## S66e — process status keys (2026-12-08)
+
+### Implementation
+
+- `src/stock_gplm/app/supervisor.py:Supervisor._write_status` now writes lifecycle state under `supervisor:<name>`, leaving each child-owned `<name>` row and its event throttle independent.
+- `src/stock_gplm/app/eventlog.py:EventLog.set_process_status` already persists the last journal time in the per-key `event_at` column and compares state with that key's previous payload. The separated supervisor key therefore prevents frequent lifecycle refreshes from replacing child detail or suppressing child heartbeat events.
+- `src/stock_gplm/app/api/handlers.py:_process_status_rows`, `_health_processes`, `processes`, and `_collector_summary` split lifecycle from child detail. `/api/v1/health` exposes both as `lifecycle` and `detail`, uses lifecycle fields for process control state, and flattens the receiver's feed fields from `detail` for the existing UI. `/api/v1/processes` returns the same paired records.
+- `src/stock_gplm/app/cli.py:format_supervisor_status` accepts both the direct supervisor snapshot and a nested `lifecycle` record. The current Today readiness pill and API worker do not read `process_status` rows, so they required no key migration.
+- `tests/test_s66e_status_keys.py` covers simultaneous supervisor/child receiver rows, health and process payload visibility, receiver feed-field flattening, independent 60-second child heartbeat journaling during frequent supervisor writes, and immediate state-change journaling. The existing supervisor persistence assertion now expects the lifecycle namespace.
+
+### Tests
+
+- Required explicit S66/S66b/S66c/S66d/S66e files, `tests/test_receiver.py`, and `tests/rebuild`: **523 passed** in 42.23 seconds with `PYTHONPATH=src`, `--basetemp .test-tmp\s66e`, and `-p no:cacheprovider`.
+
+### Not done
+
+- No live service, WebSocket, cloud stream, REST request, or long-running research job was started.
+- `%APPDATA%\stock-gplm\supervisor-events.sqlite3` was not opened or changed; tests used workspace-local temporary databases only.
+- No git command was run. None of the owner-protected files listed in the S66b card was edited.

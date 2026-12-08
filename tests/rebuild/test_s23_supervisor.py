@@ -132,7 +132,10 @@ def test_status_rows_are_written_for_all_four_every_five_seconds() -> None:
     clock.advance(5)
     supervisor.tick()
 
-    assert [row[0] for row in event_log.rows] == list(PROCESS_NAMES) * 2
+    assert [row[0] for row in event_log.rows] == [
+        *(f"supervisor:{name}" for name in PROCESS_NAMES),
+        *(f"supervisor:{name}" for name in PROCESS_NAMES),
+    ]
     assert all(set(row[1]) == {
         "state", "pid", "started_at", "restarts", "last_exit_code", "last_error", "next_restart_at"
     } for row in event_log.rows)

@@ -1107,6 +1107,9 @@ def format_supervisor_status(
     lines: list[str] = []
     for name in PROCESS_NAMES:
         status = snapshot.get(name, {})
+        lifecycle = status.get("lifecycle")
+        if isinstance(lifecycle, Mapping):
+            status = lifecycle
         started_at = status.get("started_at")
         uptime = "-"
         if isinstance(started_at, str):

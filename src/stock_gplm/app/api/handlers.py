@@ -1069,21 +1069,27 @@ def universe(context: ApiContext) -> Response:
 
 
 def processes(context: ApiContext) -> Response:
-    latest: dict[str, dict[str, Any]] = {}
+    lifecycle, detail = _process_status_rows(_process_status_events(context.event_log))
     readiness: dict[str, Any] | None = None
-    process_events = _process_status_events(context.event_log)
-    process_events += _scoped(context.event_log, ("readiness", "note"))
+    process_events = _scoped(context.event_log, ("readiness", "note"))
     for event in process_events:
-        if event.kind == "process_status":
-            process = str(event.payload.get("process", ""))
-            latest[process] = {"process": process, "updated_at": event.payload.get("updated_at"),
-                               **dict(event.payload.get("payload") or {})}
         payload = _inner(event)
         if isinstance(payload, Mapping) and (
             payload.get("record_type") == "readiness" or str(payload.get("kind", "")).upper().startswith("READINESS")
         ):
             readiness = {"seq": event.seq, **dict(payload)}
-    return _json(200, {"processes": [latest[key] for key in sorted(latest)], "oracle_readiness": readiness})
+    rows = []
+    for name in sorted(set(lifecycle) | set(detail)):
+        life = lifecycle.get(name, {})
+        child = detail.get(name, {})
+        rows.append({
+            "process": name,
+            "lifecycle": life,
+            "detail": child,
+            **child,
+            **life,
+        })
+    return _json(200, {"processes": rows, "oracle_readiness": readiness})
 
 
 def why(context: ApiContext, query: Mapping[str, str]) -> Response:
@@ -2012,15 +2018,13 @@ def _storage_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]:
 
 
 def _health_processes(context: ApiContext, events: Iterable[Event], now: datetime) -> list[dict[str, Any]]:
-    latest: dict[str, dict[str, Any]] = {}
+    lifecycle, detail = _process_status_rows(events)
     heartbeats: dict[str, str] = {}
     for event in events:
         payload = _inner(event)
         if not isinstance(payload, Mapping):
             continue
         name = str(event.payload.get("process", payload.get("process", payload.get("name", ""))))
-        if event.kind == "process_status" and name in PROCESS_NAMES:
-            latest[name] = {"updated_at": event.payload.get("updated_at", event.created_at), **dict(payload)}
         if (event.kind in {"heartbeat", "process_heartbeat"}
                 or str(payload.get("record_type", "")) == "process_heartbeat") and name in PROCESS_NAMES:
             heartbeats[name] = str(payload.get("at", payload.get("updated_at", event.created_at)))
@@ -2032,17 +2036,25 @@ def _health_processes(context: ApiContext, events: Iterable[Event], now: datetim
                 for name in PROCESS_NAMES:
                     value = snapshot.get(name)
                     if isinstance(value, Mapping):
-                        latest[name] = {**latest.get(name, {}), **dict(value)}
+                        nested = value.get("lifecycle")
+                        live = nested if isinstance(nested, Mapping) else value
+                        lifecycle[name] = {**lifecycle.get(name, {}), **dict(live)}
         except (OSError, RuntimeError, TypeError, ValueError):
             pass
     output: list[dict[str, Any]] = []
     for name in PROCESS_NAMES:
-        row = latest.get(name, {})
+        life = lifecycle.get(name, {})
+        child = detail.get(name, {})
+        row = {**child, **life}
         started = row.get("started_at")
-        heartbeat = heartbeats.get(name, str(row.get("updated_at") or "") or None)
+        heartbeat = heartbeats.get(
+            name, str(child.get("updated_at") or life.get("updated_at") or "") or None,
+        )
         output.append({
             "name": name,
             "display_name": "research_process" if name == "research" else name,
+            "lifecycle": life,
+            "detail": child,
             "state": row.get("state", "unknown"),
             "pid": row.get("pid"),
             "started_at": started,
@@ -2052,7 +2064,7 @@ def _health_processes(context: ApiContext, events: Iterable[Event], now: datetim
             "last_exit_code": row.get("last_exit_code"),
             "last_error": row.get("last_error"),
             "restarts": row.get("restarts", 0),
-            **({key: row.get(key) for key in (
+            **({key: child.get(key) for key in (
                 "source_active", "kite_ws", "kite_last_tick_at", "cloud_last_line_at", "kite",
                 "gaps_open", "last_bar_at",
             )} if name == "receiver" else {}),
@@ -2062,6 +2074,7 @@ def _health_processes(context: ApiContext, events: Iterable[Event], now: datetim
 
 def _collector_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]:
     status: dict[str, Any] = {}
+    lifecycle: dict[str, Any] = {}
     last_heartbeat: Any = None
     last_bar: Any = None
     auth_error = False
@@ -2076,9 +2089,12 @@ def _collector_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]
                 or (event.kind == "heartbeat" and name in {"collector", "oracle_collector"})):
             status = dict(payload)
             last_heartbeat = payload.get("at", payload.get("updated_at", event.created_at))
-        if event.kind == "process_status" and str(event.payload.get("process", "")) == "receiver":
+        process = str(event.payload.get("process", ""))
+        if event.kind == "process_status" and process == "receiver":
             status = dict(payload)
             last_heartbeat = event.payload.get("updated_at", event.created_at)
+        if event.kind == "process_status" and process == "supervisor:receiver":
+            lifecycle = dict(payload)
         if event.kind in {"bar", "bar_correction"}:
             bar = payload.get("bar") if isinstance(payload.get("bar"), Mapping) else payload
             last_bar = bar.get("minute_start", bar.get("bar_time", bar.get("t", last_bar)))
@@ -2090,13 +2106,14 @@ def _collector_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]
             auth_error = True
         if payload.get("last_exit_code", payload.get("exit_code")) == 78:
             auth_error = True
+    combined = {**status, **lifecycle}
     return {
-        "state": status.get("state", "unknown"),
+        "state": combined.get("state", "unknown"),
         "last_heartbeat_at": last_heartbeat,
         "heartbeat_age_seconds": _age_seconds(last_heartbeat, now),
         "last_bar_time": status.get("last_bar_time", last_bar),
         "auth_error": auth_error,
-        "exit_code": status.get("last_exit_code", status.get("exit_code")),
+        "exit_code": combined.get("last_exit_code", combined.get("exit_code")),
         "message": status.get("message"),
         "source_active": status.get("source_active", "none"),
         "cloud_last_line_at": status.get("cloud_last_line_at"),
@@ -2106,6 +2123,30 @@ def _collector_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]
         "gaps_open": status.get("gaps_open", 0),
         "last_bar_at": status.get("last_bar_at"),
     }
+
+
+def _process_status_rows(
+    events: Iterable[Event],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Split supervisor lifecycle rows from child-owned detailed status rows."""
+
+    lifecycle: dict[str, dict[str, Any]] = {}
+    detail: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if event.kind != "process_status":
+            continue
+        process = str(event.payload.get("process", ""))
+        payload = _inner(event)
+        if not isinstance(payload, Mapping):
+            continue
+        row = {"updated_at": event.payload.get("updated_at", event.created_at), **dict(payload)}
+        if process.startswith("supervisor:"):
+            name = process.removeprefix("supervisor:")
+            if name in PROCESS_NAMES:
+                lifecycle[name] = row
+        elif process in PROCESS_NAMES:
+            detail[process] = row
+    return lifecycle, detail
 
 
 def _age_seconds(value: Any, now: datetime) -> int | None:
