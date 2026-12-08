@@ -8,7 +8,7 @@ writer with the other process writers and readers.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timedelta
 import json
 from pathlib import Path
@@ -266,14 +266,14 @@ class EventLog:
         row = self._connection.execute(
             "SELECT 1 FROM bars WHERE symbol = ? AND timeframe = ? AND minute_start = ? "
             "AND is_current = 1 LIMIT 1",
-            (symbol, timeframe, _iso(minute_start)),
+            (symbol, timeframe, canonical_minute(minute_start)),
         ).fetchone()
         return row is not None
 
     def present_minutes(self, symbol: str, day: str | date) -> set[str]:
         """Return HH:MM values with a current 1m candle from any source."""
 
-        day_text = day.isoformat() if isinstance(day, date) else str(day)[:10]
+        day_text = day.isoformat() if isinstance(day, date) else canonical_minute(str(day))[:10]
         rows = self._connection.execute(
             "SELECT DISTINCT substr(minute_start, 12, 5) AS minute FROM bars "
             "WHERE symbol = ? AND timeframe = '1m' AND is_current = 1 "
@@ -299,10 +299,10 @@ class EventLog:
             parameters.append(timeframe)
         if minute_start_min is not None:
             sql += " AND minute_start >= ?"
-            parameters.append(minute_start_min)
+            parameters.append(canonical_minute(minute_start_min))
         if minute_start_max is not None:
             sql += " AND minute_start <= ?"
-            parameters.append(minute_start_max)
+            parameters.append(canonical_minute(minute_start_max))
         sql += " ORDER BY minute_start, id"
         return [_bar_row_payload(row) for row in self._connection.execute(sql, parameters).fetchall()]
 
@@ -549,7 +549,7 @@ class EventLog:
         self, symbol: str, minute_start: str, *, now: datetime, attempted: bool = False,
     ) -> None:
         stamp = _iso(now)
-        minute = _iso(minute_start)
+        minute = canonical_minute(minute_start)
         self._connection.execute(
             "INSERT INTO bar_gaps(symbol, day, minute_start, first_seen, attempts, last_attempt, status) "
             "VALUES (?, ?, ?, ?, ?, ?, 'open') ON CONFLICT(symbol, day, minute_start) DO UPDATE SET "
@@ -702,14 +702,15 @@ def _coerce_bar(bar: Bar | Mapping[str, Any] | None, values: Mapping[str, Any]) 
     if isinstance(bar, Bar):
         if values:
             raise TypeError("keyword values cannot accompany a Bar")
-        return bar
+        return replace(bar, minute_start=canonical_minute(bar.minute_start))
     raw = dict(bar or {})
     raw.update(values)
     if "bar_time" in raw and "minute_start" not in raw:
         raw["minute_start"] = raw.pop("bar_time")
-    for name in ("minute_start", "retrieved_at"):
-        if name in raw:
-            raw[name] = _iso(raw[name])
+    if "minute_start" in raw:
+        raw["minute_start"] = canonical_minute(raw["minute_start"])
+    if "retrieved_at" in raw:
+        raw["retrieved_at"] = _iso(raw["retrieved_at"])
     return Bar(**raw)
 
 
@@ -766,7 +767,7 @@ def _is_correction(patch_reason: str | None) -> bool:
 
 
 def _same_bar_value(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    fields = ("symbol", "timeframe", "minute_start", "source", "open", "high", "low", "close", "volume")
+    fields = ("symbol", "timeframe", "minute_start", "open", "high", "low", "close", "volume")
     return all(left.get(field) == right.get(field) for field in fields)
 
 
@@ -779,6 +780,14 @@ def _minute_close(value: str) -> datetime:
     return _parse_iso(value) + timedelta(minutes=1)
 
 
+def canonical_minute(value: datetime | str) -> str:
+    """Return one IST minute key for all bar identity and lookup paths."""
+
+    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    local = parsed.replace(tzinfo=_IST) if parsed.tzinfo is None else parsed.astimezone(_IST)
+    return local.strftime("%Y-%m-%dT%H:%M")
+
+
 def _iso(value: datetime | str) -> str:
     return value.isoformat() if isinstance(value, datetime) else str(value)
 
@@ -787,4 +796,4 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
-__all__ = ["Bar", "Event", "EventLog", "Signal"]
+__all__ = ["Bar", "Event", "EventLog", "Signal", "canonical_minute"]

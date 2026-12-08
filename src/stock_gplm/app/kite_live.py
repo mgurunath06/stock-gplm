@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .eventlog import EventLog
+from .eventlog import EventLog, canonical_minute
 from .kite_download import DEFAULTS, Kite, KiteError, TokenExpired, credentials, load_token, token_map
 from .research_process import is_trading_day
 
@@ -112,7 +112,7 @@ class KiteLiveFeed:
             existing = {str(row["minute_start"]): row for row in self.log.gap_rows(status="open")
                         if row["symbol"] == symbol}
             for minute in missing:
-                key = minute.isoformat()
+                key = canonical_minute(minute)
                 row = existing.get(key) or existing.get(minute.strftime("%Y-%m-%dT%H:%M"))
                 if row is None:
                     self.log.record_gap(symbol, key, now=now)
@@ -120,7 +120,7 @@ class KiteLiveFeed:
                 elif self._gap_due(row, now):
                     due.append(minute)
             if due:
-                self._request_range(symbol, due[0], due[-1], {minute.isoformat() for minute in due}, now)
+                self._request_range(symbol, due[0], due[-1], {canonical_minute(minute) for minute in due}, now)
         self.log.refresh_gaps(now)
 
     def _gap_due(self, row: Mapping[str, Any], now: datetime) -> bool:
@@ -160,8 +160,8 @@ class KiteLiveFeed:
         self, symbol: str, candles: Sequence[Sequence[Any]], wanted: set[str], now: datetime,
     ) -> None:
         for candle in candles:
-            minute = self._parse(str(candle[0])).replace(second=0, microsecond=0).isoformat()
-            if minute not in wanted and minute[:16] not in {item[:16] for item in wanted}:
+            minute = canonical_minute(str(candle[0]))
+            if minute not in wanted:
                 continue
             if self.log.has_bar(symbol, "1m", minute):
                 continue
@@ -176,7 +176,7 @@ class KiteLiveFeed:
         if not self._ensure_kite(now):
             return
         current = {
-            (str(row["symbol"]), str(row["minute_start"])[:16]): row
+            (str(row["symbol"]), canonical_minute(str(row["minute_start"]))): row
             for row in self.log.current_bars(minute_start_min=key, minute_start_max=f"{key}T23:59")
         }
         for symbol in self._symbols():
@@ -199,8 +199,8 @@ class KiteLiveFeed:
                 self._next_reconcile_at[key] = now + timedelta(minutes=5)
                 return
             for candle in candles:
-                minute = self._parse(str(candle[0])).replace(second=0, microsecond=0).isoformat()
-                existing = current.get((symbol, minute[:16]))
+                minute = canonical_minute(str(candle[0]))
+                existing = current.get((symbol, minute))
                 values = tuple(float(candle[index]) for index in range(1, 6))
                 if existing is None:
                     self._append(symbol, candle, minute, now, None)

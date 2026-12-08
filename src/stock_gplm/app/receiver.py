@@ -12,7 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .cloud_link import HOST, SSH, Stream
-from .eventlog import EventLog
+from .eventlog import EventLog, canonical_minute
 
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -21,9 +21,7 @@ RESTART_REQUIRED_EXIT = 75
 
 
 def _minute_start(value: str) -> str:
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    local = parsed.replace(tzinfo=IST) if parsed.tzinfo is None else parsed.astimezone(IST)
-    return local.replace(second=0, microsecond=0).isoformat()
+    return canonical_minute(value)
 
 
 def control_home() -> Path:
@@ -177,7 +175,7 @@ class ReceiverFeedManager:
                 self._cloud_buffer.pop(key, None)
             elif now >= close + timedelta(seconds=45):
                 symbol = key[0]
-                if not self.log.has_bar(symbol, "1m", minute.isoformat()):
+                if not self.log.has_bar(symbol, "1m", canonical_minute(minute)):
                     seq = append_reconciled_line(self.log, line, now=self.clock)
                     if seq is not None:
                         self.last_bar_at = now

@@ -87,3 +87,24 @@
 - No live service, WebSocket, cloud stream, or REST request was started; feed and supervisor coverage used fakes and workspace-local SQLite files.
 - `%APPDATA%\stock-gplm\supervisor-events.sqlite3` was not opened or changed.
 - No git command was run. None of the owner-protected files listed in the S66b card was edited.
+
+## S66d — canonical minute key (2026-12-08)
+
+### Implementation
+
+- `src/stock_gplm/app/eventlog.py:canonical_minute` defines the single bar identity as `YYYY-MM-DDTHH:MM` in IST. Naive datetimes/strings are treated as IST and aware values, including `Z`, are converted to IST. Every `append_bar` input, including a `Bar` instance, is canonicalised; `has_bar`, `present_minutes`, `current_bars` bounds, gap keys, and partial-to-final comparisons use the same identity.
+- Event-log value equality no longer treats provider source as candle data, so an identical official Kite EOD candle from another source is a no-op. A differing official candle still creates exactly one `kite_eod` correction and retires the previous current row.
+- `src/stock_gplm/app/receiver.py:_minute_start`, `src/stock_gplm/app/kite_live.py` wanted/gap/reconcile keys, and `src/stock_gplm/app/kite_ticker.py` emitted candle times now produce the canonical form.
+- `src/stock_gplm/app/api/worker.py:_timestamp` converts both naive and aware inputs to naive IST before sorting, grouping, or subtracting, preventing mixed-timezone `_completed_ema20` failures. The API handler parser already normalised both input forms defensively and required no change.
+
+### Tests
+
+- Added `tests/test_s66d_canonical_minute.py` for cloud/Kite cross-form identity, equal and differing cross-source EOD reconciliation, idempotent cloud replay, 16-character persisted keys, UTC-to-IST conversion, and mixed naive/aware EMA input.
+- Updated the superseded S66b/S66c ticker-output assertions to the canonical wire key.
+- Required explicit S66/S66b/S66c/S66d, `tests/test_receiver.py`, and `tests/rebuild` selection: **521 passed** in 42.12 seconds with `PYTHONPATH=src`, `--basetemp .test-tmp\s66d`, and `-p no:cacheprovider`.
+
+### Not done
+
+- No live service, WebSocket, cloud stream, or REST request was started; all feed and reconciliation coverage used fakes and workspace-local SQLite files.
+- `%APPDATA%\stock-gplm\supervisor-events.sqlite3` was not opened or changed. No provider/raw file was edited.
+- No git command was run. None of the owner-protected files listed in the S66b card was edited.

@@ -7,11 +7,15 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ..drift import alerts_muted
 from ..eventlog import Event, EventLog
 from ..notify_ntfy import NtfyNotifier
 from ..paper import run_paper_tracker
+
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 def _by_kind(log: Any, kinds: tuple[str, ...], *, seq_min: int | None = None) -> list[Event]:
@@ -248,7 +252,9 @@ def _timeframe_minutes(timeframe: str) -> int | None:
 
 
 def _timestamp(value: Any) -> datetime:
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    local = parsed.replace(tzinfo=IST) if parsed.tzinfo is None else parsed.astimezone(IST)
+    return local.replace(tzinfo=None)
 
 
 __all__ = ["ApiWorker", "run_open_paper_trackers"]

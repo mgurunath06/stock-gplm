@@ -52,7 +52,7 @@ def test_s66c_first_bucket_and_volume_baseline_are_dropped_on_start_and_reconnec
     now[0] = datetime(2026, 12, 8, 9, 17, 1, tzinfo=IST)
     feed._on_ticks(None, [_tick(now[0], 103, 120)])
     assert [(row["t"], row["v"]) for row in emitted] == [
-        ("2026-12-08T09:16:00+05:30", 10.0),
+        ("2026-12-08T09:16", 10.0),
     ]
 
     feed._on_connect(FakeWs(), None)
@@ -64,8 +64,8 @@ def test_s66c_first_bucket_and_volume_baseline_are_dropped_on_start_and_reconnec
     now[0] = datetime(2026, 12, 8, 9, 19, 1, tzinfo=IST)
     feed._on_ticks(None, [_tick(now[0], 202, 50_009)])
     assert [(row["t"], row["v"]) for row in emitted] == [
-        ("2026-12-08T09:16:00+05:30", 10.0),
-        ("2026-12-08T09:18:00+05:30", 5.0),
+        ("2026-12-08T09:16", 10.0),
+        ("2026-12-08T09:18", 5.0),
     ]
 
 

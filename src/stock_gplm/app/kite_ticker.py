@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from kiteconnect import KiteTicker
 
+from .eventlog import canonical_minute
 from .kite_download import DEFAULTS, Kite, KiteError, TokenExpired, credentials, load_token, token_map
 from .kite_live import ALIASES, read_watchlist
 
@@ -243,7 +244,7 @@ class KiteCandleFeed:
         if row["partial"]:
             return None
         return {
-            "s": row["symbol"], "t": row["minute"].isoformat(), "o": row["open"],
+            "s": row["symbol"], "t": canonical_minute(row["minute"]), "o": row["open"],
             "h": row["high"], "l": row["low"], "c": row["close"], "v": row["volume"],
             "source": "kite", "retrieved_at": retrieved_at.isoformat(),
         }

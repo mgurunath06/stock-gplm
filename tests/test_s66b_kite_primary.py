@@ -139,12 +139,12 @@ def test_s66b_tick_candles_volume_rollover_and_timer(tmp_path: Path) -> None:
         "volume_traded": 115,
     }])
     assert emitted[0] | {"retrieved_at": "ignored"} == {
-        "s": "ABC", "t": "2026-12-08T09:15:00+05:30", "o": 100.0, "h": 102.0,
+        "s": "ABC", "t": "2026-12-08T09:15", "o": 100.0, "h": 102.0,
         "l": 100.0, "c": 102.0, "v": 12.0, "source": "kite", "retrieved_at": "ignored",
     }
     now[0] = datetime(2026, 12, 8, 9, 17, 3, tzinfo=IST)
     feed.poll()
-    second = next(row for row in emitted if row["s"] == "ABC" and row["t"].endswith("09:16:00+05:30"))
+    second = next(row for row in emitted if row["s"] == "ABC" and row["t"].endswith("09:16"))
     assert second["v"] == 3.0
     assert all(row["v"] == 0 for row in emitted if row["s"] == "NIFTY")
 
