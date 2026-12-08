@@ -90,8 +90,11 @@ class Engine:
     def process_once(self, *, limit: int | None = None) -> int:
         """Consume one bounded tail batch and return the number of input events observed."""
 
+        # Freeze the upper bound before reading.  An event appended after this
+        # snapshot must remain beyond the cursor for the next pass.
+        top = self.log.max_seq()
         events = self.log.by_kind(
-            ("bar", "bar_correction"), seq_min=self.cursor + 1, limit=limit,
+            ("bar", "bar_correction"), seq_min=self.cursor + 1, seq_max=top, limit=limit,
         )
         affected: set[str] = set()
         for event in events:
@@ -108,8 +111,8 @@ class Engine:
                 "state": "running", "cursor": self.cursor, "symbols": len(self._bars),
                 "last_batch": len(events),
             })
-        elif self.log.max_seq() > self.cursor:
-            self.cursor = self.log.max_seq()
+        elif top > self.cursor:
+            self.cursor = top
             self._write_cursor()
         return len(events)
 
@@ -354,9 +357,13 @@ def _note_message(payload: Mapping[str, Any], bar_time: str) -> str:
 
 
 def _wire_bar(row: Mapping[str, Any]) -> dict[str, Any]:
+    raw_time = str(row.get("t", row.get("minute_start")))
+    parsed_time = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+    if parsed_time.tzinfo is not None:
+        parsed_time = parsed_time.astimezone(IST).replace(tzinfo=None)
     return {
         "s": str(row.get("s", row.get("symbol"))),
-        "t": str(row.get("t", row.get("minute_start"))),
+        "t": parsed_time.replace(second=0, microsecond=0).isoformat(timespec="minutes"),
         "o": float(row.get("o", row.get("open"))), "h": float(row.get("h", row.get("high"))),
         "l": float(row.get("l", row.get("low"))), "c": float(row.get("c", row.get("close"))),
         "v": float(row.get("v", row.get("volume"))),

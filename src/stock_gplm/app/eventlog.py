@@ -606,7 +606,7 @@ class EventLog:
         """Delete bar versions older than the newest 30 represented trading days.
 
         Compaction is deliberately a no-op before 15:35 IST.  Only bar rows and their plain ``bar`` events are
-        touched; signals, outcomes, traces, alerts, notes, corrections, conflicts and audit events are permanent.
+        touched; signals, outcomes, traces, alerts, notes, conflicts and audit events are permanent.
         """
 
         local_now = now.replace(tzinfo=_IST) if now.tzinfo is None else now.astimezone(_IST)
@@ -627,11 +627,17 @@ class EventLog:
                 )
                 removed = int(cursor.rowcount)
             # The plain "bar" events duplicate the bar rows; trim them on the same 30-day horizon so the ledger
-            # does not grow by every minute of every stock forever. Corrections, conflicts, signals, traces,
-            # alerts, notes and audit events stay permanent.
+            # does not grow by every minute of every stock forever. Official EOD reconciliation can also add
+            # many correction events, so those use the same horizon. Conflicts, signals, traces, alerts, notes
+            # and audit events stay permanent.
                 self._connection.execute(
                     "DELETE FROM events WHERE kind = 'bar' "
                     "AND substr(json_extract(payload, '$.bar.minute_start'), 1, 10) < ?",
+                    (cutoff,),
+                )
+                self._connection.execute(
+                    "DELETE FROM events WHERE kind = 'bar_correction' "
+                    "AND substr(json_extract(payload, '$.after.minute_start'), 1, 10) < ?",
                     (cutoff,),
                 )
             all_status_days = [str(row[0]) for row in self._connection.execute(

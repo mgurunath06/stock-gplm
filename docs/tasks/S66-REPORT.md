@@ -42,3 +42,48 @@
 - No live service was started and `%APPDATA%\stock-gplm\supervisor-events.sqlite3` was not opened or changed, so live six-million-row acceptance was not run; the isolated two-million-row performance regression test covers the required hot paths.
 - The unrelated platform-specific legacy failures were not changed because doing so is outside S66 and would require editing unrelated security/auth/research code and tests.
 - No git command was run. None of the owner-protected files listed in the task was edited.
+
+## S66b — Kite primary live feed (2026-12-08)
+
+### Implementation
+
+- `src/stock_gplm/app/kite_ticker.py:KiteCandleFeed` wraps `KiteTicker` in threaded mode, resolves the existing watchlist aliases, subscribes tokens in `MODE_FULL`, aggregates exchange-timestamp ticks into finalised one-minute OHLCV candles, emits on symbol rollover or the minute-plus-three-second timer, reports 30-second market-hours health, and retries credentials every five minutes after missing/invalid-token states. Late ticks for an already finalised minute are not re-emitted; index volume remains zero.
+- `src/stock_gplm/app/receiver.py:_minute_start`, `append_reconciled_line`, `ReceiverFeedManager`, and `run_receiver` canonicalise minute identity, accept `source="kite"`, serialise concurrent feed arbitration, append Kite first, hold healthy-Kite cloud bars until 45 seconds after close, discard buffered entries after five minutes, append cloud immediately when Kite is unhealthy, and publish `source_active`, `kite_ws`, `kite_last_tick_at`, `cloud_last_line_at`, `gaps_open`, and `last_bar_at`.
+- `src/stock_gplm/app/kite_live.py:expected_completed_minutes`, `KiteLiveFeed.tick`, and `_fill_intraday` make REST fills eligible 90 seconds after close whenever the Kite token is valid, independently of cloud health, while retaining the existing persisted retry and EOD reconcile paths.
+- `src/stock_gplm/app/engine/__init__.py:Engine.process_once` snapshots `max_seq` before the bounded read and never advances beyond that snapshot. `_wire_bar` normalises timezone-aware live minutes to local wall time before frame construction.
+- `src/stock_gplm/app/eventlog.py:EventLog.compact` trims `bar_correction` events on the same represented 30-day horizon as plain `bar` events.
+- `src/stock_gplm/app/research_process.py:ResearchProcess._run_incremental` converts Kite/network/filesystem failures to the recorded `"error"` result so the learning cycle can continue with available data.
+- `src/stock_gplm/app/api/handlers.py:_health_processes` and `_collector_summary` expose the new receiver WebSocket fields through health output.
+- `pyproject.toml` and `requirements/app.txt` pin `kiteconnect==5.2.2`.
+
+### Tests
+
+- Added `tests/test_s66b_kite_primary.py` for Kite/cloud/REST priority, the 45-second and 90-second deadlines, missing-token cloud fallback, mid-session login takeover, tick OHLCV and timer finalisation, minute canonicalisation, engine insertion race, correction compaction, non-fatal research errors, and Kite source validation.
+- Updated the superseded S66 cloud-primary assertion in `tests/test_s66_kite_live.py` and the old permanent-correction assertion in `tests/rebuild/test_s22_eventlog.py` to the S66b requirements.
+- Required S66 + S66b + `tests/rebuild` selection: **508 passed** in 41.20 seconds with `PYTHONPATH=src`, `--basetemp .test-tmp\s66b`, and `-p no:cacheprovider`.
+
+### Not done
+
+- No live service was started and no live WebSocket, cloud stream, or REST request was made; all feed tests use fakes.
+- `%APPDATA%\stock-gplm\supervisor-events.sqlite3` was not opened or changed. Tests used workspace-local temporary databases only.
+- No git command was run. None of the owner-protected files listed in the S66b card was edited.
+
+## S66c — S66b review fixes (2026-12-08)
+
+### Implementation
+
+- `src/stock_gplm/app/kite_ticker.py:KiteCandleFeed` now resets per-token aggregation and cumulative-volume baselines on every connection, marks the first bucket after start/reconnect as partial, and drops that bucket at finalisation. It records whether `connect()` has ever been called and sets `restart_required` instead of attempting a second `KiteTicker`/Twisted reactor after no-reconnect, token/403, or post-connect startup failure.
+- `src/stock_gplm/app/receiver.py:ReceiverFeedManager.tick` runs the REST feed outside the manager lock; the lock now covers cloud-buffer flushing and coherent status assembly, so Kite and cloud callbacks are not held behind EOD HTTP reconciliation. Receiver status carries `restart_required`.
+- `src/stock_gplm/app/receiver.py:run_receiver` defaults to a 10-second poll, returns restartable exit code 75 when the Kite feed requires a fresh process, and exits with the same code at the 08:40 session rollover instead of restarting a ticker in-process. Exit 78 remains the separate `needs_owner` result. The existing supervisor restart policy was verified to restart exit 75.
+- `tests/test_s66c_review_fixes.py` covers partial first buckets and volume baselines at start/reconnect, single-reactor enforcement, receiver exit 75, supervisor restart behavior, non-blocking Kite callbacks during slow REST work, and the 10-second default. `tests/test_receiver.py` now asserts process restart at session rollover.
+
+### Tests
+
+- Required explicit S66 + S66b + S66c + `tests/rebuild` selection: **514 passed** in 41.70 seconds with `PYTHONPATH=src`, `--basetemp .test-tmp\s66c`, and `-p no:cacheprovider`.
+- Direct receiver rollover selection: **3 passed**.
+
+### Not done
+
+- No live service, WebSocket, cloud stream, or REST request was started; feed and supervisor coverage used fakes and workspace-local SQLite files.
+- `%APPDATA%\stock-gplm\supervisor-events.sqlite3` was not opened or changed.
+- No git command was run. None of the owner-protected files listed in the S66b card was edited.

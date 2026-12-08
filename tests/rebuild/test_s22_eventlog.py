@@ -90,7 +90,7 @@ def test_compaction_only_removes_bars_older_than_30_trading_days(tmp_path):
         assert {"signal", "trace", "alert", "compaction"} <= kinds
 
 
-def test_compaction_trims_old_bar_events_but_keeps_corrections(tmp_path) -> None:
+def test_compaction_trims_old_bar_and_correction_events(tmp_path) -> None:
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
@@ -109,4 +109,4 @@ def test_compaction_trims_old_bar_events_but_keeps_corrections(tmp_path) -> None
     log.compact(datetime(2026, 10, 10, 16, 0, tzinfo=ist))
     kinds = [event.kind for event in log.tail(0)]
     assert kinds.count("bar") == 30
-    assert "bar_correction" in kinds and "compaction" in kinds
+    assert "bar_correction" not in kinds and "compaction" in kinds

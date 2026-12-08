@@ -2053,7 +2053,8 @@ def _health_processes(context: ApiContext, events: Iterable[Event], now: datetim
             "last_error": row.get("last_error"),
             "restarts": row.get("restarts", 0),
             **({key: row.get(key) for key in (
-                "source_active", "cloud_last_line_at", "kite", "gaps_open", "last_bar_at",
+                "source_active", "kite_ws", "kite_last_tick_at", "cloud_last_line_at", "kite",
+                "gaps_open", "last_bar_at",
             )} if name == "receiver" else {}),
         })
     return output
@@ -2099,6 +2100,8 @@ def _collector_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]
         "message": status.get("message"),
         "source_active": status.get("source_active", "none"),
         "cloud_last_line_at": status.get("cloud_last_line_at"),
+        "kite_ws": status.get("kite_ws", "off"),
+        "kite_last_tick_at": status.get("kite_last_tick_at"),
         "kite": status.get("kite", "needs_login"),
         "gaps_open": status.get("gaps_open", 0),
         "last_bar_at": status.get("last_bar_at"),

@@ -5,3 +5,4 @@ pandas>=2.2,<3
 scipy>=1.11,<2
 scikit-learn>=1.5,<2
 pytest>=8,<9
+kiteconnect==5.2.2

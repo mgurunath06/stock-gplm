@@ -30,7 +30,7 @@ def expected_completed_minutes(now: datetime) -> list[datetime]:
     cursor = datetime.combine(local.date(), SESSION_START, IST)
     final = datetime.combine(local.date(), SESSION_LAST_MINUTE, IST)
     answer: list[datetime] = []
-    while cursor <= final and cursor + timedelta(seconds=80) <= local:
+    while cursor <= final and cursor + timedelta(minutes=1, seconds=90) <= local:
         answer.append(cursor)
         cursor += timedelta(minutes=1)
     return answer
@@ -63,7 +63,7 @@ class KiteLiveFeed:
         now = self._now()
         self.log.refresh_gaps(now)
         cloud_healthy = bool(cloud_last_line_at and now - self._local(cloud_last_line_at) <= timedelta(seconds=90))
-        if not cloud_healthy and is_trading_day(now) and time(9, 15) <= now.time() <= time(15, 40):
+        if is_trading_day(now) and time(9, 15) <= now.time() <= time(15, 40):
             self._fill_intraday(now)
         if now.time() >= time(15, 45):
             self._reconcile_day(now.date(), now)
@@ -116,8 +116,8 @@ class KiteLiveFeed:
                 row = existing.get(key) or existing.get(minute.strftime("%Y-%m-%dT%H:%M"))
                 if row is None:
                     self.log.record_gap(symbol, key, now=now)
-                    continue
-                if self._gap_due(row, now):
+                    due.append(minute)
+                elif self._gap_due(row, now):
                     due.append(minute)
             if due:
                 self._request_range(symbol, due[0], due[-1], {minute.isoformat() for minute in due}, now)

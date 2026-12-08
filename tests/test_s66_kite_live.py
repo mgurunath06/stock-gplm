@@ -30,7 +30,7 @@ def test_s66_minute_range_uses_exact_timestamp_parameters() -> None:
     assert query["to"] == ["2026-12-08 09:17:59"]
 
 
-def test_s66_gap_fill_waits_for_cloud_and_never_appends_forming_minute(tmp_path: Path) -> None:
+def test_s66_gap_fill_ignores_cloud_health_and_never_appends_forming_minute(tmp_path: Path) -> None:
     watchlist = tmp_path / "watchlist.txt"
     watchlist.write_text("ABC\n", encoding="utf-8")
     now = [datetime(2026, 12, 8, 9, 18, 30, tzinfo=IST)]
@@ -55,12 +55,13 @@ def test_s66_gap_fill_waits_for_cloud_and_never_appends_forming_minute(tmp_path:
         feed.kite_status = "ok"
         log.mark_reconciliation_done("2026-12-07", now[0])
         feed.tick(now[0])
-        assert fake.calls == 0  # cloud is healthy
-        feed.tick(None)
-        assert fake.calls == 0  # first_seen ledger, then 90-second grace
-        now[0] = datetime(2026, 12, 8, 9, 20, 2, tzinfo=IST)
+        assert fake.calls == 1  # S66b: REST fills proven gaps even while cloud is healthy
+        assert log.present_minutes("ABC", "2026-12-08") == {"09:15", "09:16"}
         feed.tick(None)
         assert fake.calls == 1
+        now[0] = datetime(2026, 12, 8, 9, 20, 2, tzinfo=IST)
+        feed.tick(None)
+        assert fake.calls == 2
         assert log.present_minutes("ABC", "2026-12-08") == {"09:15", "09:16"}
         assert "09:18" not in log.present_minutes("ABC", "2026-12-08")
     assert [minute.strftime("%H:%M") for minute in expected_completed_minutes(

@@ -6,7 +6,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from stock_gplm.app import cloud_link
-from stock_gplm.app.receiver import run_receiver
+from stock_gplm.app.receiver import RESTART_REQUIRED_EXIT, run_receiver
 
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -46,7 +46,7 @@ class ScriptedStopEvent:
         return self.stopped
 
 
-def test_receiver_rolls_over_only_after_rollover_time() -> None:
+def test_receiver_exits_for_process_restart_after_rollover_time() -> None:
     current = [datetime(2026, 12, 1, 9, 0, tzinfo=IST)]
     streams: list[FakeStream] = []
     log = FakeLog()
@@ -67,14 +67,16 @@ def test_receiver_rolls_over_only_after_rollover_time() -> None:
         lambda: current.__setitem__(0, datetime(2026, 12, 2, 7, 0, tzinfo=IST)),
         advance_to_rollover,
     ])
-    run_receiver(log, stream_factory=factory, clock=lambda: current[0], poll_seconds=0, stop_event=stop_event)  # type: ignore[arg-type]
+    result = run_receiver(
+        log, stream_factory=factory, clock=lambda: current[0], poll_seconds=0, stop_event=stop_event,
+    )  # type: ignore[arg-type]
 
     assert [stream.remote_file for stream in streams] == [
         "~/gplm-live/data/2026-12-01/bars.jsonl",
-        "~/gplm-live/data/2026-12-02/bars.jsonl",
     ]
+    assert result == RESTART_REQUIRED_EXIT
     assert streams[0].stopped is True
-    assert log.statuses[-1] == {"state": "connecting", "session": "2026-12-02", "lines": 0}
+    assert log.statuses[-1] == {"state": "connecting", "session": "2026-12-01", "lines": 0}
 
 
 def test_receiver_with_explicit_day_never_rolls_over() -> None:

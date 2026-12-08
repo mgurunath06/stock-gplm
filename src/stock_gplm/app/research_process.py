@@ -60,7 +60,9 @@ class ResearchProcess:
 
     @staticmethod
     def _run_incremental(day: date) -> str:
-        from .kite_download import DEFAULTS, Kite, TokenExpired, credentials, incremental_download, load_token
+        from .kite_download import (
+            DEFAULTS, Kite, KiteError, TokenExpired, credentials, incremental_download, load_token,
+        )
 
         cfg = dict(DEFAULTS)
         try:
@@ -69,6 +71,8 @@ class ResearchProcess:
             incremental_download(cfg, kite, end=day)
         except (TokenExpired, SystemExit):
             return "needs_login"
+        except (KiteError, OSError):
+            return "error"
         return "ok"
 
     def run_once(self) -> bool:
