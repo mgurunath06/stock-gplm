@@ -14,6 +14,22 @@ from ..notify_ntfy import NtfyNotifier
 from ..paper import run_paper_tracker
 
 
+def _by_kind(log: Any, kinds: tuple[str, ...], *, seq_min: int | None = None) -> list[Event]:
+    reader = getattr(log, "by_kind", None)
+    if callable(reader):
+        return list(reader(kinds, seq_min=seq_min) if seq_min is not None else reader(kinds))
+    rows = [event for event in log.tail(since=0) if event.kind in kinds]
+    return [event for event in rows if seq_min is None or event.seq >= seq_min]
+
+
+def _max_seq(log: Any) -> int:
+    reader = getattr(log, "max_seq", None)
+    if callable(reader):
+        return int(reader())
+    rows = list(log.tail(since=0))
+    return max((int(event.seq) for event in rows), default=0)
+
+
 class ApiWorker:
     """Run bounded notifier and paper work; callers control the one-minute cadence."""
 
@@ -25,7 +41,7 @@ class ApiWorker:
 
     def process_once(self) -> dict[str, int]:
         published = 0
-        events = self.event_log.tail(self.cursor)
+        events = _by_kind(self.event_log, ("note",), seq_min=self.cursor + 1)
         for event in events:
             if event.kind == "note":
                 note = event.payload.get("payload")
@@ -38,8 +54,9 @@ class ApiWorker:
                             {"record_type": "phone_push", "source_seq": event.seq,
                              "notification": phone_note},
                         )
-            self.cursor = event.seq
-        if events:
+        latest = _max_seq(self.event_log)
+        if latest > self.cursor:
+            self.cursor = latest
             self._write_cursor()
         return {"published": published, "paper_outcomes": run_open_paper_trackers(self.event_log)}
 
@@ -70,7 +87,7 @@ class ApiWorker:
 
     def _push_enabled(self, strategy_id: str) -> bool:
         enabled = True
-        for event in self.event_log.tail(0):
+        for event in _by_kind(self.event_log, ("note",)):
             payload = event.payload.get("payload")
             if (event.kind == "note" and isinstance(payload, Mapping)
                     and payload.get("record_type") == "strategy_alert_setting"
@@ -116,16 +133,20 @@ def _phone_note(note: Mapping[str, Any], envelope: Mapping[str, Any], event_seq:
 def run_open_paper_trackers(event_log: EventLog) -> int:
     """Run S26 once per open alert with its own timeframe's completed EMA20."""
 
-    all_events = event_log.tail(0)
+    decisions = _by_kind(event_log, ("alert", "outcome"))
     closed = {
         str(event.payload.get("key", ""))
-        for event in all_events
+        for event in decisions
         if event.kind == "outcome"
     }
     alerts = [
-        event for event in all_events
+        event for event in decisions
         if event.kind == "alert" and str(event.payload.get("key", "")) not in closed
     ]
+    if not alerts:
+        return 0
+    bars = _by_kind(event_log, ("bar", "bar_correction"), seq_min=min(event.seq for event in alerts))
+    all_events = sorted([*decisions, *bars], key=lambda event: event.seq)
     written = 0
     for alert_event in alerts:
         alert = alert_event.payload.get("payload")

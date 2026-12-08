@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, time as wall_time
+from datetime import date, datetime, time as wall_time, timedelta
 import json
 import os
 from pathlib import Path
@@ -42,34 +42,67 @@ class ResearchProcess:
         runner: Callable[[list[str]], int] | None = None,
         clock: Callable[[], datetime] | None = None,
         calendar_dir: Path | None = None,
+        incremental_runner: Callable[[date], str] | None = None,
     ) -> None:
         self.log = log
         self.marker_path = marker_path
         self.runner = runner or self._run_cycle
         self.clock = clock or (lambda: datetime.now(IST))
         self.calendar_dir = calendar_dir
+        self.incremental_runner = incremental_runner or (
+            (lambda _day: "skipped_injected_runner") if runner is not None else self._run_incremental
+        )
 
     @staticmethod
     def _run_cycle(argv: list[str]) -> int:
         from .learn_cycle import main as learn_main
         return learn_main(argv)
 
+    @staticmethod
+    def _run_incremental(day: date) -> str:
+        from .kite_download import DEFAULTS, Kite, TokenExpired, credentials, incremental_download, load_token
+
+        cfg = dict(DEFAULTS)
+        try:
+            api_key, _ = credentials(Path(cfg["env_file"]))
+            kite = Kite(api_key, load_token(Path(cfg["token_file"]), api_key))
+            incremental_download(cfg, kite, end=day)
+        except (TokenExpired, SystemExit):
+            return "needs_login"
+        return "ok"
+
     def run_once(self) -> bool:
         now = self.clock()
-        day = now.astimezone(IST).date().isoformat() if now.tzinfo else now.date().isoformat()
-        if market_hours(now, self.calendar_dir):
-            self.log.set_process_status("research", {"state": "waiting_market_close", "day": day})
+        local = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
+        today = local.date()
+        trading_today = is_trading_day(local, self.calendar_dir)
+        if trading_today and local.time() < wall_time(15, 45):
+            self.log.set_process_status("research", {
+                "state": "waiting_market_close", "day": today.isoformat(),
+            })
             return False
+        target = today if trading_today else self._previous_trading_day(today)
+        day = target.isoformat()
         if self._last_day() == day:
             self.log.set_process_status("research", {"state": "idle", "last_cycle_day": day})
             return False
         self.log.set_process_status("research", {"state": "running", "day": day, "cadence": "daily"})
+        kite_status = self.incremental_runner(target)
+        self.log.set_process_status("research", {
+            "state": "running", "day": day, "cadence": "daily", "kite_download": kite_status,
+        })
         result = self.runner(["daily", "--workers", "20"])
         if result != 0:
             raise RuntimeError(f"daily learn cycle exited {result}")
         self._write_day(day)
         self.log.set_process_status("research", {"state": "idle", "last_cycle_day": day})
         return True
+
+    def _previous_trading_day(self, current: date) -> date:
+        candidate = current - timedelta(days=1)
+        while not is_trading_day(datetime.combine(candidate, wall_time(12), IST), self.calendar_dir):
+            candidate -= timedelta(days=1)
+        return candidate
 
     def _last_day(self) -> str | None:
         try:

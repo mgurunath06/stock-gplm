@@ -1,8 +1,6 @@
 """Pure request handlers for the S28 read-only API."""
 from __future__ import annotations
 
-import dataclasses
-
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -55,6 +53,10 @@ _PAIR_RATE_LIMIT = 5
 _LOGIN_RATE_WINDOW = timedelta(minutes=15)
 _LOGIN_RATE_LIMIT = 5
 _READINESS_STEPS = ("SERVICE_UP", "AUTHENTICATED", "SUBSCRIBED", "FIRST_DATA_RECEIVED")
+_API_EVENT_KINDS = (
+    "signal", "alert", "outcome", "trace", "note", "audit", "confirmation", "drift",
+    "readiness", "sector", "storage", "heartbeat", "process_heartbeat", "process_status",
+)
 
 
 @dataclass(slots=True)
@@ -83,42 +85,48 @@ class ApiContext:
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
 
 
-class _RequestEventLog:
-    """Per-request view of the event log that reads the full log once.
-
-    Many routes ask for ``tail(0)`` once per strategy (alert switch, drift mute,
-    evidence); with a day of bars in the log that made /today take ~55 s and
-    /strategies ~30 s (30 Nov). Any write clears the cached read.
-    """
-
-    def __init__(self, inner: Any) -> None:
-        self._inner = inner
-        self._full: list[Any] | None = None
-
-    def tail(self, since: int = 0, *, limit: int | None = None) -> list[Any]:
-        if since == 0 and limit is None:
-            if self._full is None:
-                self._full = self._inner.tail(0)
-            return list(self._full)
-        return self._inner.tail(since, limit=limit)
-
-    def __getattr__(self, name: str) -> Any:
-        value = getattr(self._inner, name)
-        if callable(value) and not name.startswith(("tail", "get", "read", "count", "last")):
-            def write_through(*args: Any, **kwargs: Any) -> Any:
-                self._full = None
-                return value(*args, **kwargs)
-            return write_through
-        return value
-
-
 def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     """Dispatch one request mapping without opening a socket."""
-
-    # A per-request copy of the context, so concurrent requests never share the cache.
-    if not isinstance(context.event_log, _RequestEventLog):
-        context = dataclasses.replace(context, event_log=_RequestEventLog(context.event_log))
     return _handle(request, context)
+
+
+def _scoped(log: Any, kinds: Iterable[str], **bounds: Any) -> list[Event]:
+    """Use indexed kind reads; the fallback exists only for small test doubles."""
+
+    wanted = tuple(dict.fromkeys(kinds))
+    reader = getattr(log, "by_kind", None)
+    if callable(reader):
+        return list(reader(wanted, **bounds))
+    try:
+        source = log.tail()
+    except TypeError:  # older tiny test doubles require the otherwise-defaulted argument
+        source = log.tail(since=0)
+    rows = [event for event in source if event.kind in set(wanted)]
+    if bounds.get("created_at_min") is not None:
+        rows = [event for event in rows if event.created_at >= bounds["created_at_min"]]
+    if bounds.get("seq_min") is not None:
+        rows = [event for event in rows if event.seq >= bounds["seq_min"]]
+    if bounds.get("seq_max") is not None:
+        rows = [event for event in rows if event.seq <= bounds["seq_max"]]
+    if bounds.get("newest_first"):
+        rows.reverse()
+    limit = bounds.get("limit")
+    return rows if limit is None else rows[:limit]
+
+
+def _process_status_events(log: Any) -> list[Event]:
+    reader = getattr(log, "process_status_events", None)
+    return list(reader()) if callable(reader) else _scoped(log, ("process_status",))
+
+
+def _current_bar_events(log: Any, symbol: str) -> list[Event]:
+    reader = getattr(log, "current_bars", None)
+    if not callable(reader):
+        return _scoped(log, ("bar", "bar_correction"))
+    return [Event(
+        seq=0, kind="bar", created_at=str(row.get("retrieved_at", row["minute_start"])),
+        payload={"bar": dict(row)},
+    ) for row in reader(symbol=symbol)]
 
 
 def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
@@ -246,12 +254,15 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
 
 
 def health(context: ApiContext, current_device_id: str | None = None) -> Response:
-    all_events = context.event_log.tail(0)
+    all_events = _scoped(context.event_log, (
+        "readiness", "storage", "heartbeat", "process_heartbeat", "note",
+    )) + _process_status_events(context.event_log)
     now = _now(context)
     days = _readiness_history(all_events, context.today or now.astimezone(IST).date())
     return _json(200, {
         "status": "ok",
-        "last_event_seq": all_events[-1].seq if all_events else 0,
+        "last_event_seq": (context.event_log.max_seq() if hasattr(context.event_log, "max_seq")
+                           else (all_events[-1].seq if all_events else 0)),
         "readiness": {"steps": list(_READINESS_STEPS), "days": days},
         "readiness_history": days,
         "storage": _storage_summary(all_events, now),
@@ -409,13 +420,13 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
 
     day_str = (context.today or datetime.now(IST).date()).isoformat()
     day = day_str
-    bar_events = context.event_log.by_kind(("bar", "bar_correction"), created_at_min=day_str)
-    signal_events = context.event_log.by_kind(("signal",))
-    outcome_events = context.event_log.by_kind(("outcome",))
-    alert_events = context.event_log.by_kind(("alert",))
-    readiness_events = context.event_log.by_kind(("readiness",))
-    sector_events = context.event_log.by_kind(("sector",), created_at_min=day_str)
-    drift_events = context.event_log.by_kind(("drift",))
+    bar_events = _scoped(context.event_log, ("bar", "bar_correction"), created_at_min=day_str)
+    signal_events = _scoped(context.event_log, ("signal",), created_at_min=day_str)
+    outcome_events = _scoped(context.event_log, ("outcome",), created_at_min=day_str)
+    alert_events = _scoped(context.event_log, ("alert",), created_at_min=day_str)
+    readiness_events = _scoped(context.event_log, ("readiness",), created_at_min=day_str)
+    sector_events = _scoped(context.event_log, ("sector",), created_at_min=day_str)
+    drift_events = _scoped(context.event_log, ("drift",), created_at_min=day_str)
     bars = _today_bars(bar_events, day)
     universe = _today_universes(context, day)
     symbols = _selected_symbols(query, universe)
@@ -462,7 +473,7 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
 def signals(context: ApiContext, query: Mapping[str, str]) -> Response:
     day = (context.today or datetime.now(IST).date()).isoformat()
     rows = []
-    for event in context.event_log.by_kind(("signal",)):
+    for event in _scoped(context.event_log, ("signal",), created_at_min=day):
         if event.kind != "signal":
             continue
         row = _signal(event)
@@ -482,7 +493,7 @@ def alerts(context: ApiContext, query: Mapping[str, str]) -> Response:
         limit = min(100, max(1, int(query.get("limit", "50"))))
     except ValueError:
         return _json(400, {"error": "cursor and limit must be integers"})
-    rows = _alert_history(context.event_log.by_kind(("alert", "signal", "outcome", "note")))
+    rows = _alert_history(_scoped(context.event_log, ("alert", "signal", "outcome", "note")))
     if cursor is not None:
         rows = [row for row in rows if int(row["seq"]) < cursor]
     rows = [row for row in rows if _alert_filter(row, query)]
@@ -498,7 +509,7 @@ def alerts(context: ApiContext, query: Mapping[str, str]) -> Response:
 def journal(context: ApiContext) -> Response:
     """Return only owner-Taken trades, enriched with paper outcomes and latest notes."""
 
-    events = context.event_log.tail(0)
+    events = _scoped(context.event_log, ("signal", "outcome", "note"))
     signals_by_key = _signal_details(events)
     outcomes = _outcomes_by_key(events)
     notes: dict[str, tuple[int, str]] = {}
@@ -715,7 +726,9 @@ def stock(context: ApiContext, raw_symbol: str) -> Response:
     stock_signals: list[dict[str, Any]] = []
     fires: list[dict[str, Any]] = []
     paper_trades: list[dict[str, Any]] = []
-    for event in context.event_log.tail(0):
+    events = _current_bar_events(context.event_log, symbol)
+    events += _scoped(context.event_log, ("signal", "alert", "outcome"))
+    for event in events:
         payload = _inner(event)
         if event.kind in {"bar", "bar_correction"}:
             payload = event.payload.get("bar" if event.kind == "bar" else "after", {})
@@ -750,7 +763,8 @@ def stock_bars(context: ApiContext, raw_symbol: str, query: Mapping[str, str]) -
     by_time: dict[str, dict[str, Any]] = {}
     minute_rows: dict[str, dict[str, Any]] = {}
     found_symbol = False
-    all_events = context.event_log.tail(0)
+    all_events = _current_bar_events(context.event_log, symbol)
+    all_events += _scoped(context.event_log, ("signal", "drift", "readiness"))
     for event in all_events:
         payload = _inner(event)
         if isinstance(payload, Mapping) and _symbol(payload) == symbol:
@@ -802,7 +816,7 @@ def stock_fires(context: ApiContext, raw_symbol: str) -> Response:
     """Return every locally recorded Active/Shadow fire and its paper outcome."""
 
     symbol = raw_symbol.upper().removesuffix("-EQ")
-    events = context.event_log.tail(0)
+    events = _scoped(context.event_log, ("signal", "alert", "outcome", "note"))
     found_symbol = False
     outcomes: dict[str, Mapping[str, Any]] = {}
     for event in events:
@@ -948,7 +962,7 @@ def strategies(context: ApiContext) -> Response:
     inventory = context.strategy_library.load(record=False)
     saved = context.strategy_library.state().get("strategies") or {}
     outcomes: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
-    for event in context.event_log.by_kind(("outcome",)):
+    for event in _scoped(context.event_log, ("outcome",)):
         payload = _inner(event)
         if event.kind == "outcome" and isinstance(payload, Mapping):
             key = (str(payload.get("strategy_id", payload.get("strategy", ""))),
@@ -1002,7 +1016,7 @@ def strategy_versions(context: ApiContext, strategy_id: str) -> Response:
         })
     current = versions[-1]
     paper = []
-    for event in context.event_log.tail(0):
+    for event in _scoped(context.event_log, ("outcome",)):
         payload = _inner(event)
         if (event.kind == "outcome" and isinstance(payload, Mapping)
                 and str(payload.get("strategy_id", payload.get("strategy", ""))) == strategy_id
@@ -1057,7 +1071,9 @@ def universe(context: ApiContext) -> Response:
 def processes(context: ApiContext) -> Response:
     latest: dict[str, dict[str, Any]] = {}
     readiness: dict[str, Any] | None = None
-    for event in context.event_log.tail(0):
+    process_events = _process_status_events(context.event_log)
+    process_events += _scoped(context.event_log, ("readiness", "note"))
+    for event in process_events:
         if event.kind == "process_status":
             process = str(event.payload.get("process", ""))
             latest[process] = {"process": process, "updated_at": event.payload.get("updated_at"),
@@ -1077,7 +1093,7 @@ def why(context: ApiContext, query: Mapping[str, str]) -> Response:
     symbol = query["symbol"].upper().removesuffix("-EQ")
     wanted_bar = query.get("bar", "")
     wanted_key: str | None = None
-    for event in context.event_log.tail(0):
+    for event in _scoped(context.event_log, ("alert",)):
         if event.kind != "alert":
             continue
         payload = _inner(event)
@@ -1092,7 +1108,7 @@ def why(context: ApiContext, query: Mapping[str, str]) -> Response:
         wanted_key = str(event.payload.get("key", payload.get("key", "")))
     if wanted_key is None:
         return _json(404, {"ok": False, "error": "fired signal trace not found"})
-    for event in reversed(context.event_log.tail(0)):
+    for event in _scoped(context.event_log, ("trace",), newest_first=True):
         if event.kind == "trace" and str(event.payload.get("key", "")) == wanted_key:
             trace = event.payload.get("payload")
             return _json(200, {"ok": True, "trace": trace,
@@ -1110,11 +1126,9 @@ def events(context: ApiContext, query: Mapping[str, str]) -> Response:
         if page < 1 or not 1 <= page_size <= 100:
             return _json(400, {"error": "page must be positive and page_size must be 1..100"})
         wanted = query.get("kind", "").strip()
-        rows = context.event_log.tail(0)
-        kinds = sorted({event.kind for event in rows})
-        if wanted:
-            rows = [event for event in rows if event.kind == wanted]
-        rows.reverse()
+        selected_kinds = (wanted,) if wanted else _API_EVENT_KINDS
+        rows = _scoped(context.event_log, selected_kinds, limit=page * page_size, newest_first=True)
+        kinds = sorted(set(_API_EVENT_KINDS) | ({wanted} if wanted else set()))
         start = (page - 1) * page_size
         selected = rows[start:start + page_size]
         return _json(200, {
@@ -1131,7 +1145,7 @@ def events(context: ApiContext, query: Mapping[str, str]) -> Response:
         return _json(400, {"error": "since must be an integer"})
 
     def stream() -> Iterator[bytes]:
-        for event in context.event_log.tail(since):
+        for event in _scoped(context.event_log, _API_EVENT_KINDS, seq_min=since + 1):
             data = json.dumps(_event(event), ensure_ascii=False, separators=(",", ":"))
             yield f"id: {event.seq}\nevent: {event.kind}\ndata: {data}\n\n".encode("utf-8")
 
@@ -1312,7 +1326,7 @@ def _handle_write(
                     action = None
                 else:
                     signal_key = unquote(match.group(1))
-                    if not _is_taken(context.event_log.tail(0), signal_key):
+                    if not _is_taken(_scoped(context.event_log, ("note",)), signal_key):
                         response = _json(404, {"error": "taken_trade_not_found"})
                         action = None
                     else:
@@ -1373,7 +1387,7 @@ def _record_signal_action(
 ) -> Response:
     args = {"signal_key": signal_key, "action": action, "note": str(body.get("note", ""))}
     journal_key = f"owner-journal|{signal_key}|{action}"
-    first = next((event for event in context.event_log.tail(0)
+    first = next((event for event in _scoped(context.event_log, ("note",))
                   if event.kind == "note" and event.payload.get("key") == journal_key), None)
     if first is None:
         context.event_log.append_note(journal_key, {
@@ -1485,7 +1499,7 @@ def _execute_confirmation(context: ApiContext, action: str, args: Mapping[str, A
             )
         if action == "journal_note":
             signal_key = str(args["signal_key"])
-            if not _is_taken(context.event_log.tail(0), signal_key):
+            if not _is_taken(_scoped(context.event_log, ("note",)), signal_key):
                 return _json(404, {"ok": False, "error": "taken_trade_not_found"})
             context.event_log.append_note(
                 f"journal-note|{signal_key}|{secrets.token_urlsafe(8)}",
@@ -1609,7 +1623,7 @@ def _recorded_recommendation_evidence(context: ApiContext) -> list[dict[str, Any
     ledger = _campaign_ledger(context)
     gate_rows = ledger.rows()
     verdicts = ledger.verdicts()
-    events = context.event_log.tail(0)
+    events = _scoped(context.event_log, ("outcome", "note", "drift"))
     evidence: list[dict[str, Any]] = []
     for strategy_id, strategy in sorted(inventory.strategies.items()):
         matched = [row for row in gate_rows
@@ -1690,7 +1704,7 @@ def _audit(
 
 
 def _idempotency_replay(context: ApiContext, device_id: str, key: str) -> Response | None:
-    for event in context.event_log.tail(0):
+    for event in _scoped(context.event_log, ("audit",)):
         if event.kind != "audit" or event.payload.get("idempotency_key") != key:
             continue
         if event.payload.get("device_id") != device_id:
@@ -1702,7 +1716,7 @@ def _idempotency_replay(context: ApiContext, device_id: str, key: str) -> Respon
 
 def _confirmation_requests(context: ApiContext) -> dict[str, Mapping[str, Any]]:
     records: dict[str, Mapping[str, Any]] = {}
-    for event in context.event_log.tail(0):
+    for event in _scoped(context.event_log, ("audit",)):
         if event.kind != "audit" or event.payload.get("result") != "requested":
             continue
         confirmation = event.payload.get("confirmation")
@@ -1714,7 +1728,7 @@ def _confirmation_requests(context: ApiContext) -> dict[str, Mapping[str, Any]]:
 def _confirmation_finished(context: ApiContext, confirmation_id: str) -> bool:
     return any(
         event.kind == "note" and event.payload.get("key") == f"confirmation-claim|{confirmation_id}"
-        for event in context.event_log.tail(0)
+        for event in _scoped(context.event_log, ("note",))
     )
 
 
@@ -2038,6 +2052,9 @@ def _health_processes(context: ApiContext, events: Iterable[Event], now: datetim
             "last_exit_code": row.get("last_exit_code"),
             "last_error": row.get("last_error"),
             "restarts": row.get("restarts", 0),
+            **({key: row.get(key) for key in (
+                "source_active", "cloud_last_line_at", "kite", "gaps_open", "last_bar_at",
+            )} if name == "receiver" else {}),
         })
     return output
 
@@ -2058,6 +2075,9 @@ def _collector_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]
                 or (event.kind == "heartbeat" and name in {"collector", "oracle_collector"})):
             status = dict(payload)
             last_heartbeat = payload.get("at", payload.get("updated_at", event.created_at))
+        if event.kind == "process_status" and str(event.payload.get("process", "")) == "receiver":
+            status = dict(payload)
+            last_heartbeat = event.payload.get("updated_at", event.created_at)
         if event.kind in {"bar", "bar_correction"}:
             bar = payload.get("bar") if isinstance(payload.get("bar"), Mapping) else payload
             last_bar = bar.get("minute_start", bar.get("bar_time", bar.get("t", last_bar)))
@@ -2077,6 +2097,11 @@ def _collector_summary(events: Iterable[Event], now: datetime) -> dict[str, Any]
         "auth_error": auth_error,
         "exit_code": status.get("last_exit_code", status.get("exit_code")),
         "message": status.get("message"),
+        "source_active": status.get("source_active", "none"),
+        "cloud_last_line_at": status.get("cloud_last_line_at"),
+        "kite": status.get("kite", "needs_login"),
+        "gaps_open": status.get("gaps_open", 0),
+        "last_bar_at": status.get("last_bar_at"),
     }
 
 
@@ -2315,7 +2340,7 @@ def _alert_push_enabled(context: ApiContext, strategy_id: str, state: str) -> bo
     if state != "Active":
         return False
     enabled = True
-    for event in context.event_log.tail(0):
+    for event in _scoped(context.event_log, ("note",)):
         payload = _inner(event)
         if (event.kind == "note" and isinstance(payload, Mapping)
                 and payload.get("record_type") == "strategy_alert_setting"

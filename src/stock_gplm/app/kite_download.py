@@ -204,6 +204,16 @@ class Kite:
             "from": f"{start.isoformat()} 09:00:00", "to": f"{end.isoformat()} 16:00:00", "oi": "0"})
         return list(data.get("candles") or [])
 
+    def minute_range(self, token: int, from_dt: datetime, to_dt: datetime) -> list[list[Any]]:
+        """Fetch exactly one missing minute range, retaining Kite's 3 req/s throttle."""
+
+        data = self.call("GET", f"/instruments/historical/{token}/minute", params={
+            "from": from_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            "to": to_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            "oi": "0",
+        })
+        return list(data.get("candles") or [])
+
 
 # ---------------------------------------------------------------- login
 def login(cfg: Mapping[str, Any], open_browser: bool = True, timeout_s: int = 600) -> None:
@@ -355,6 +365,73 @@ def download(cfg: Mapping[str, Any], kite: Kite, symbols: Sequence[str] | None =
     return totals
 
 
+def last_stored_date(root: Path, symbol: str) -> date | None:
+    """Newest verified window end already stored for a symbol."""
+
+    latest: date | None = None
+    folder = root / safe_name(symbol)
+    for meta in folder.glob("*.csv.gz.json") if folder.exists() else ():
+        data = meta.with_name(meta.name[:-5])
+        if not window_done(data):
+            continue
+        try:
+            end = date.fromisoformat(str(json.loads(meta.read_text(encoding="utf-8"))["to"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        latest = end if latest is None or end > latest else latest
+    return latest
+
+
+def incremental_download(
+    cfg: Mapping[str, Any], kite: Kite, symbols: Sequence[str] | None = None,
+    *, end: date, log: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """Append only post-history windows; verified existing files are never requested again."""
+
+    root = Path(cfg["data_root"])
+    configured_start = date.fromisoformat(str(cfg["start"]))
+    instruments = kite.instruments("NSE")
+    tokens = token_map(instruments)
+    names = universe(cfg, symbols)
+    missing = [symbol for symbol in names if symbol not in tokens]
+    totals = {"symbols": 0, "windows_fetched": 0, "windows_skipped": 0, "rows": 0, "missing": missing}
+    available = [symbol for symbol in names if symbol in tokens]
+    for index, symbol in enumerate(available, start=1):
+        previous = last_stored_date(root, symbol)
+        start = configured_start if previous is None else previous + timedelta(days=1)
+        fetched = row_count = 0
+        if start <= end:
+            for window_start, window_end in windows(start, end, int(cfg["window_days"])):
+                path = window_path(root, symbol, window_start, window_end)
+                if window_done(path):
+                    totals["windows_skipped"] += 1
+                    continue
+                info = write_window(
+                    path, symbol, tokens[symbol], window_start, window_end,
+                    kite.minute_candles(tokens[symbol], window_start, window_end),
+                )
+                fetched += 1
+                row_count += int(info["rows"])
+        totals["symbols"] += 1
+        totals["windows_fetched"] += fetched
+        totals["rows"] += row_count
+        log(f"[{index}/{len(available)}] {symbol}: {fetched} incremental windows, {row_count} candles")
+    return totals
+
+
+def last_completed_trading_day(now: datetime | None = None) -> date:
+    local = (now or datetime.now(IST)).astimezone(IST)
+    candidate = local.date() if local.time() >= datetime.strptime("15:45", "%H:%M").time() else local.date() - timedelta(days=1)
+    try:
+        from ..trading_calendar import load
+        trading = {date.fromisoformat(item) for item in load()}
+    except (ImportError, OSError, ValueError):
+        trading = set()
+    while candidate.weekday() >= 5 or (trading and candidate not in trading):
+        candidate -= timedelta(days=1)
+    return candidate
+
+
 def status(cfg: Mapping[str, Any]) -> dict[str, Any]:
     root = Path(cfg["data_root"])
     files = list(root.glob("*/*.csv.gz.json")) if root.exists() else []
@@ -378,6 +455,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--data-root")
     ap.add_argument("--universe-file", help="NSE index list CSV (Symbol column) instead of Nifty 200")
     ap.add_argument("--all-eq", action="store_true", help="every plain NSE EQ symbol on Kite")
+    ap.add_argument("--incremental", action="store_true", help="download only dates after each symbol's last stored date")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
     cfg = dict(DEFAULTS)
@@ -398,7 +476,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         kite = Kite(api_key, load_token(Path(cfg["token_file"]), api_key))
         symbols = [s.strip() for s in args.symbols.split(",")] if args.symbols else None
         end = date.fromisoformat(args.end) if args.end else None
-        totals = download(cfg, kite, symbols, end, log=lambda m: print(m, flush=True), all_eq=args.all_eq)
+        totals = (incremental_download(
+            cfg, kite, symbols, end=end or last_completed_trading_day(),
+            log=lambda m: print(m, flush=True),
+        ) if args.incremental else download(
+            cfg, kite, symbols, end, log=lambda m: print(m, flush=True), all_eq=args.all_eq,
+        ))
     except TokenExpired as exc:
         print(f"STOPPED: {exc}", file=sys.stderr)
         return 2

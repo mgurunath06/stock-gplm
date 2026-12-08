@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 import json
 import os
 from pathlib import Path
@@ -57,16 +57,42 @@ class Engine:
         self._evaluated: dict[tuple[str, str], str] = {}
         self._baseline_frames()
         if self.cursor:
-            for event in self.log.tail(0):
-                if event.seq > self.cursor:
-                    break
-                self._apply_bar_event(event)
-            self._baseline_frames()
+            cursor_at = self.log.event_created_at(self.cursor)
+            stale = bool(cursor_at and self._more_than_one_session_behind(str(cursor_at)[:10]))
+            if stale:
+                warm_from = (date.fromisoformat(self.day) - timedelta(days=90)).isoformat()
+                for row in self.log.current_bars(minute_start_min=warm_from):
+                    bar = _wire_bar(row)
+                    self._bars[bar["s"]][bar["t"]] = bar
+                self._baseline_frames()
+                self._arm_latest_intraday()
+                for symbol in sorted(self._bars):
+                    self._evaluate_symbol(symbol)
+                self._evaluate_settled_higher_timeframes()
+                self.cursor = self.log.max_seq()
+                self._write_cursor()
+            else:
+                for event in self.log.by_kind(("bar", "bar_correction"), seq_max=self.cursor):
+                    self._apply_bar_event(event)
+                self._baseline_frames()
+
+    def _more_than_one_session_behind(self, cursor_day: str) -> bool:
+        if self._calendar:
+            return sum(cursor_day < item <= self.day for item in self._calendar) > 1
+        start = date.fromisoformat(cursor_day) + timedelta(days=1)
+        stop = date.fromisoformat(self.day)
+        sessions = 0
+        while start <= stop:
+            sessions += start.weekday() < 5
+            start += timedelta(days=1)
+        return sessions > 1
 
     def process_once(self, *, limit: int | None = None) -> int:
         """Consume one bounded tail batch and return the number of input events observed."""
 
-        events = self.log.tail(self.cursor, limit=limit)
+        events = self.log.by_kind(
+            ("bar", "bar_correction"), seq_min=self.cursor + 1, limit=limit,
+        )
         affected: set[str] = set()
         for event in events:
             symbol = self._apply_bar_event(event)
@@ -82,7 +108,20 @@ class Engine:
                 "state": "running", "cursor": self.cursor, "symbols": len(self._bars),
                 "last_batch": len(events),
             })
+        elif self.log.max_seq() > self.cursor:
+            self.cursor = self.log.max_seq()
+            self._write_cursor()
         return len(events)
+
+    def _arm_latest_intraday(self) -> None:
+        """Make only the latest completed candle eligible after a stale-cursor jump."""
+
+        for symbol in self._bars:
+            for timeframe, minutes in TFS.items():
+                frame = self._frame(symbol, minutes)
+                complete = frame[frame["complete"]] if not frame.empty else frame
+                if len(complete) >= 2:
+                    self._evaluated[(symbol, timeframe)] = str(complete["label"].iloc[-2])
 
     def _apply_bar_event(self, event: Event) -> str | None:
         if event.kind == "bar":
@@ -457,8 +496,12 @@ def main() -> int:
     import time
 
     with EventLog(event_log_path()) as log:
-        engine = _default_engine(log, control_home() / "engine-cursor.json")
-        log.set_process_status("engine", {"state": "starting", "cursor": engine.cursor})
+        cursor = control_home() / "engine-cursor.json"
+        log.set_process_status("engine", {"state": "starting"})
+        engine = _default_engine(log, cursor)
+        log.set_process_status("engine", {
+            "state": "running", "cursor": engine.cursor, "symbols": len(engine._bars), "last_batch": 0,
+        })
         while True:
             engine.process_once(limit=5_000)
             time.sleep(0.25)

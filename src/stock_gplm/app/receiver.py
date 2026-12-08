@@ -68,6 +68,7 @@ def run_receiver(
     poll_seconds: float = 30.0,
     rollover_time: str = "08:40",
     stop_event: threading.Event | None = None,
+    feed_manager: Any | None = None,
 ) -> None:
     clock = clock or (lambda: datetime.now(IST))
     stop_event = stop_event or threading.Event()
@@ -78,20 +79,38 @@ def run_receiver(
         return current.replace(tzinfo=IST) if current.tzinfo is None else current.astimezone(IST)
 
     session = day or ist_now().date().isoformat()
+    if feed_manager is None and isinstance(log, EventLog):
+        from .kite_live import KiteLiveFeed
+
+        feed_manager = KiteLiveFeed(
+            log, Path(__file__).resolve().parents[3] / "deploy" / "oracle" / "live" / "watchlist.txt",
+            clock=ist_now,
+        )
+    cloud_last_line_at: datetime | None = None
+    last_bar_at: datetime | None = None
+    feed_status: dict[str, Any] = {
+        "source_active": "none", "cloud_last_line_at": None, "kite": "needs_login", "gaps_open": 0,
+    }
 
     def start_stream(stream_session: str) -> tuple[Any, threading.Thread]:
         line_count = 0
 
         def on_line(line: str) -> None:
-            nonlocal line_count
+            nonlocal line_count, cloud_last_line_at, last_bar_at
             seq = append_reconciled_line(log, line)
             line_count += 1
+            cloud_last_line_at = last_bar_at = ist_now()
             if stream_session == session:
                 log.set_process_status("receiver", {
                     "state": "running", "session": stream_session, "lines": line_count, "last_bar_seq": seq,
+                    **feed_status, "source_active": "cloud",
+                    "cloud_last_line_at": cloud_last_line_at.isoformat(), "last_bar_at": last_bar_at.isoformat(),
                 })
 
-        log.set_process_status("receiver", {"state": "connecting", "session": stream_session, "lines": 0})
+        status = {"state": "connecting", "session": stream_session, "lines": 0}
+        if feed_manager is not None:
+            status.update(feed_status, last_bar_at=last_bar_at.isoformat() if last_bar_at else None)
+        log.set_process_status("receiver", status)
         stream = stream_factory(f"~/gplm-live/data/{stream_session}/bars.jsonl", on_line)
         thread = threading.Thread(target=stream.run, daemon=True, name=f"receiver-{stream_session}")
         thread.start()
@@ -101,6 +120,18 @@ def run_receiver(
     try:
         while not stop_event.wait(poll_seconds):
             current = ist_now()
+            if feed_manager is not None:
+                try:
+                    feed_status = feed_manager.tick(cloud_last_line_at)
+                except Exception:
+                    feed_status = {**feed_status, "kite": "error"}
+                latest = log.latest_of_kind("bar")
+                if latest is not None:
+                    last_bar_at = datetime.fromisoformat(latest.created_at)
+                log.set_process_status("receiver", {
+                    "state": "running", "session": session, **feed_status,
+                    "last_bar_at": last_bar_at.isoformat() if last_bar_at else None,
+                })
             new_session = current.date().isoformat()
             if day is not None or new_session <= session or current.time() < rollover_at:
                 continue

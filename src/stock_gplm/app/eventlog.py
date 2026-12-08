@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime, time
+from datetime import date, datetime, time, timedelta
 import json
 from pathlib import Path
 import sqlite3
@@ -122,6 +122,9 @@ class EventLog:
             CREATE UNIQUE INDEX IF NOT EXISTS bars_one_current
                 ON bars(symbol, timeframe, minute_start, source)
                 WHERE is_current = 1;
+            CREATE INDEX IF NOT EXISTS idx_bars_current_symbol_time
+                ON bars(symbol, timeframe, minute_start)
+                WHERE is_current = 1;
 
             CREATE TABLE IF NOT EXISTS signals (
                 id INTEGER PRIMARY KEY,
@@ -156,7 +159,8 @@ class EventLog:
             CREATE TABLE IF NOT EXISTS process_status (
                 process TEXT PRIMARY KEY,
                 payload TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                event_at TEXT
             );
             CREATE TABLE IF NOT EXISTS events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -168,8 +172,35 @@ class EventLog:
                 ON events(kind, created_at);
             CREATE INDEX IF NOT EXISTS idx_events_created_at
                 ON events(created_at);
+            CREATE INDEX IF NOT EXISTS idx_events_kind_seq
+                ON events(kind, seq);
+            CREATE TABLE IF NOT EXISTS bar_gaps (
+                symbol TEXT NOT NULL,
+                day TEXT NOT NULL,
+                minute_start TEXT NOT NULL,
+                first_seen TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_attempt TEXT,
+                status TEXT NOT NULL CHECK (status IN ('open', 'filled', 'abandoned')),
+                PRIMARY KEY(symbol, day, minute_start)
+            );
+            CREATE INDEX IF NOT EXISTS idx_bar_gaps_status_attempt
+                ON bar_gaps(status, last_attempt);
+            CREATE TABLE IF NOT EXISTS feed_reconciliations (
+                day TEXT PRIMARY KEY,
+                completed_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS feed_symbol_reconciliations (
+                symbol TEXT NOT NULL,
+                day TEXT NOT NULL,
+                completed_at TEXT NOT NULL,
+                PRIMARY KEY(symbol, day)
+            );
             """
         )
+        columns = {str(row[1]) for row in self._connection.execute("PRAGMA table_info(process_status)")}
+        if "event_at" not in columns:
+            self._connection.execute("ALTER TABLE process_status ADD COLUMN event_at TEXT")
 
     def append_bar(self, bar: Bar | Mapping[str, Any] | None = None, /, **values: Any) -> int | None:
         """Append a bar and return its event sequence, or ``None`` for a duplicate.
@@ -192,16 +223,31 @@ class EventLog:
                 """,
                 key,
             ).fetchone()
+            if current is None and str(item.patch_reason or "").casefold() == "kite_eod":
+                current = self._connection.execute(
+                    "SELECT * FROM bars WHERE symbol = ? AND timeframe = ? AND minute_start = ? "
+                    "AND is_current = 1 ORDER BY id DESC LIMIT 1",
+                    key[:3],
+                ).fetchone()
             if current is None:
                 self._insert_bar(item, version=1)
                 return self._append_event("bar", {"bar": payload})
 
             existing = _bar_row_payload(current)
-            if existing == payload:
+            if _same_bar_value(existing, payload):
                 return None
 
-            if _is_correction(item.patch_reason):
-                next_version = int(current["version"]) + 1
+            partial_then_final = (
+                item.source == str(current["source"])
+                and _parse_iso(str(current["retrieved_at"])) < _minute_close(str(current["minute_start"]))
+                and _parse_iso(item.retrieved_at) >= _minute_close(item.minute_start)
+            )
+            if _is_correction(item.patch_reason) or partial_then_final:
+                latest_source = self._connection.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM bars WHERE symbol = ? AND timeframe = ? "
+                    "AND minute_start = ? AND source = ?", key,
+                ).fetchone()
+                next_version = int(latest_source[0]) + 1
                 self._connection.execute("UPDATE bars SET is_current = 0 WHERE id = ?", (current["id"],))
                 self._insert_bar(item, version=next_version)
                 return self._append_event(
@@ -213,6 +259,52 @@ class EventLog:
                 "bar_conflict",
                 {"first": existing, "conflicting": payload},
             )
+
+    def has_bar(self, symbol: str, timeframe: str, minute_start: str) -> bool:
+        """Return whether any provider has a current version of this candle."""
+
+        row = self._connection.execute(
+            "SELECT 1 FROM bars WHERE symbol = ? AND timeframe = ? AND minute_start = ? "
+            "AND is_current = 1 LIMIT 1",
+            (symbol, timeframe, _iso(minute_start)),
+        ).fetchone()
+        return row is not None
+
+    def present_minutes(self, symbol: str, day: str | date) -> set[str]:
+        """Return HH:MM values with a current 1m candle from any source."""
+
+        day_text = day.isoformat() if isinstance(day, date) else str(day)[:10]
+        rows = self._connection.execute(
+            "SELECT DISTINCT substr(minute_start, 12, 5) AS minute FROM bars "
+            "WHERE symbol = ? AND timeframe = '1m' AND is_current = 1 "
+            "AND minute_start >= ? AND minute_start < ?",
+            (symbol, day_text, (date.fromisoformat(day_text) + timedelta(days=1)).isoformat()),
+        ).fetchall()
+        return {str(row["minute"]) for row in rows if row["minute"]}
+
+    def current_bars(
+        self, *, symbol: str | None = None, timeframe: str | None = None,
+        minute_start_min: str | None = None, minute_start_max: str | None = None,
+    ) -> list[Mapping[str, Any]]:
+        """Return current bar-table rows in chronological order for bounded engine warm-up."""
+
+        sql = "SELECT * FROM bars WHERE is_current = 1"
+        parameters: list[Any] = []
+        if symbol is not None:
+            sql += " AND (symbol = ? OR symbol = ? OR symbol = ?)"
+            canonical = symbol.upper().removesuffix("-EQ")
+            parameters.extend((canonical, f"{canonical}-EQ", symbol))
+        if timeframe is not None:
+            sql += " AND timeframe = ?"
+            parameters.append(timeframe)
+        if minute_start_min is not None:
+            sql += " AND minute_start >= ?"
+            parameters.append(minute_start_min)
+        if minute_start_max is not None:
+            sql += " AND minute_start <= ?"
+            parameters.append(minute_start_max)
+        sql += " ORDER BY minute_start, id"
+        return [_bar_row_payload(row) for row in self._connection.execute(sql, parameters).fetchall()]
 
     def _insert_bar(self, bar: Bar, *, version: int) -> None:
         self._connection.execute(
@@ -295,16 +387,14 @@ class EventLog:
         return self._append_keyed("alerts", "alert_key", alert_key, payload, "alert")
 
     def set_process_status(self, process: str, payload: Mapping[str, Any], *, now: datetime | None = None) -> int | None:
-        """Record a changed process status and retain the change in events."""
+        """Always refresh the status row; journal state changes and one heartbeat/minute."""
 
         payload_json = _json(dict(payload))
         updated_at = _iso(now or datetime.now(tz=_IST))
         with self._write_transaction():
             row = self._connection.execute(
-                "SELECT payload FROM process_status WHERE process = ?", (process,)
+                "SELECT payload, updated_at, event_at FROM process_status WHERE process = ?", (process,)
             ).fetchone()
-            if row is not None and row["payload"] == payload_json:
-                return None
             self._connection.execute(
                 """
                 INSERT INTO process_status(process, payload, updated_at) VALUES (?, ?, ?)
@@ -312,9 +402,22 @@ class EventLog:
                 """,
                 (process, payload_json, updated_at),
             )
-            return self._append_event(
-                "process_status", {"process": process, "payload": dict(payload), "updated_at": updated_at}
+            previous = json.loads(row["payload"]) if row is not None else {}
+            state_changed = row is None or previous.get("state") != payload.get("state")
+            event_at = None if row is None else row["event_at"]
+            due = event_at is None or (
+                _parse_iso(updated_at) - _parse_iso(str(event_at)) >= timedelta(seconds=60)
             )
+            if not state_changed and not due:
+                return None
+            seq = self._append_event(
+                "process_status", {"process": process, "payload": dict(payload), "updated_at": updated_at},
+                created_at=updated_at,
+            )
+            self._connection.execute(
+                "UPDATE process_status SET event_at = ? WHERE process = ?", (updated_at, process)
+            )
+            return seq
 
     def _append_keyed(
         self,
@@ -375,7 +478,10 @@ class EventLog:
         kinds: Sequence[str],
         *,
         created_at_min: str | None = None,
+        seq_min: int | None = None,
+        seq_max: int | None = None,
         limit: int | None = None,
+        newest_first: bool = False,
     ) -> list[Event]:
         """Events of the selected kinds, ordered by sequence, optionally bounded by creation time."""
 
@@ -389,7 +495,13 @@ class EventLog:
         if created_at_min is not None:
             sql += " AND created_at >= ?"
             parameters.append(created_at_min)
-        sql += " ORDER BY seq"
+        if seq_min is not None:
+            sql += " AND seq >= ?"
+            parameters.append(seq_min)
+        if seq_max is not None:
+            sql += " AND seq <= ?"
+            parameters.append(seq_max)
+        sql += " ORDER BY seq " + ("DESC" if newest_first else "ASC")
         if limit is not None:
             sql += " LIMIT ?"
             parameters.append(limit)
@@ -403,6 +515,86 @@ class EventLog:
             )
             for row in rows
         ]
+
+    def latest_of_kind(self, kind: str) -> Event | None:
+        rows = self.by_kind((kind,), limit=1, newest_first=True)
+        return rows[0] if rows else None
+
+    def process_status_events(self) -> list[Event]:
+        """Materialise the one-row-per-process status table without scanning status history."""
+
+        rows = self._connection.execute(
+            "SELECT process, payload, updated_at FROM process_status ORDER BY process"
+        ).fetchall()
+        return [Event(
+            seq=0, kind="process_status", created_at=str(row["updated_at"]),
+            payload={"process": str(row["process"]), "payload": json.loads(row["payload"]),
+                     "updated_at": str(row["updated_at"])},
+        ) for row in rows]
+
+    def event_created_at(self, seq: int) -> str | None:
+        row = self._connection.execute("SELECT created_at FROM events WHERE seq = ?", (seq,)).fetchone()
+        return None if row is None else str(row["created_at"])
+
+    def gap_rows(self, *, status: str | None = None) -> list[Mapping[str, Any]]:
+        sql = "SELECT * FROM bar_gaps"
+        parameters: list[Any] = []
+        if status is not None:
+            sql += " WHERE status = ?"
+            parameters.append(status)
+        sql += " ORDER BY day, minute_start, symbol"
+        return [dict(row) for row in self._connection.execute(sql, parameters).fetchall()]
+
+    def record_gap(
+        self, symbol: str, minute_start: str, *, now: datetime, attempted: bool = False,
+    ) -> None:
+        stamp = _iso(now)
+        minute = _iso(minute_start)
+        self._connection.execute(
+            "INSERT INTO bar_gaps(symbol, day, minute_start, first_seen, attempts, last_attempt, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'open') ON CONFLICT(symbol, day, minute_start) DO UPDATE SET "
+            "attempts = bar_gaps.attempts + excluded.attempts, "
+            "last_attempt = COALESCE(excluded.last_attempt, bar_gaps.last_attempt), "
+            "status = CASE WHEN bar_gaps.status = 'filled' THEN 'filled' ELSE 'open' END",
+            (symbol, minute[:10], minute, stamp, int(attempted), stamp if attempted else None),
+        )
+
+    def refresh_gaps(self, now: datetime) -> None:
+        now_text = _iso(now)
+        abandon_before = (now.date() - timedelta(days=3)).isoformat()
+        with self._write_transaction():
+            self._connection.execute(
+                "UPDATE bar_gaps SET status = 'filled' WHERE status = 'open' AND EXISTS ("
+                "SELECT 1 FROM bars WHERE bars.symbol = bar_gaps.symbol AND bars.timeframe = '1m' "
+                "AND bars.minute_start = bar_gaps.minute_start AND bars.is_current = 1)"
+            )
+            self._connection.execute(
+                "UPDATE bar_gaps SET status = 'abandoned', last_attempt = COALESCE(last_attempt, ?) "
+                "WHERE status = 'open' AND day <= ?",
+                (now_text, abandon_before),
+            )
+
+    def reconciliation_done(self, day: str) -> bool:
+        return self._connection.execute(
+            "SELECT 1 FROM feed_reconciliations WHERE day = ?", (day,)
+        ).fetchone() is not None
+
+    def mark_reconciliation_done(self, day: str, now: datetime) -> None:
+        self._connection.execute(
+            "INSERT OR IGNORE INTO feed_reconciliations(day, completed_at) VALUES (?, ?)",
+            (day, _iso(now)),
+        )
+
+    def symbol_reconciliation_done(self, symbol: str, day: str) -> bool:
+        return self._connection.execute(
+            "SELECT 1 FROM feed_symbol_reconciliations WHERE symbol = ? AND day = ?", (symbol, day)
+        ).fetchone() is not None
+
+    def mark_symbol_reconciliation_done(self, symbol: str, day: str, now: datetime) -> None:
+        self._connection.execute(
+            "INSERT OR IGNORE INTO feed_symbol_reconciliations(symbol, day, completed_at) VALUES (?, ?, ?)",
+            (symbol, day, _iso(now)),
+        )
 
     def max_seq(self) -> int:
         """Return the largest event sequence, or zero for an empty log."""
@@ -426,30 +618,42 @@ class EventLog:
                 "SELECT DISTINCT substr(minute_start, 1, 10) AS day FROM bars ORDER BY day DESC"
             ).fetchall()
         ]
-        if len(days) <= 30:
-            return 0
-        cutoff = days[29]
+        cutoff = days[29] if len(days) > 30 else None
         with self._write_transaction():
-            cursor = self._connection.execute(
-                "DELETE FROM bars WHERE substr(minute_start, 1, 10) < ?", (cutoff,)
-            )
-            removed = int(cursor.rowcount)
+            removed = 0
+            if cutoff is not None:
+                cursor = self._connection.execute(
+                    "DELETE FROM bars WHERE substr(minute_start, 1, 10) < ?", (cutoff,)
+                )
+                removed = int(cursor.rowcount)
             # The plain "bar" events duplicate the bar rows; trim them on the same 30-day horizon so the ledger
             # does not grow by every minute of every stock forever. Corrections, conflicts, signals, traces,
             # alerts, notes and audit events stay permanent.
-            self._connection.execute(
-                "DELETE FROM events WHERE kind = 'bar' "
-                "AND substr(json_extract(payload, '$.bar.minute_start'), 1, 10) < ?",
-                (cutoff,),
-            )
+                self._connection.execute(
+                    "DELETE FROM events WHERE kind = 'bar' "
+                    "AND substr(json_extract(payload, '$.bar.minute_start'), 1, 10) < ?",
+                    (cutoff,),
+                )
+            all_status_days = [str(row[0]) for row in self._connection.execute(
+                "SELECT DISTINCT substr(created_at, 1, 10) FROM events "
+                "WHERE kind = 'process_status' ORDER BY 1 DESC"
+            ).fetchall()]
+            status_days = [day for day in all_status_days if date.fromisoformat(day).weekday() < 5]
+            if len(status_days) > 3:
+                self._connection.execute(
+                    "DELETE FROM events WHERE kind = 'process_status' AND substr(created_at, 1, 10) < ?",
+                    (status_days[2],),
+                )
             if removed:
                 self._append_event("compaction", {"bar_rows_removed": removed, "oldest_kept_day": cutoff})
             return removed
 
-    def _append_event(self, kind: str, payload: Mapping[str, Any]) -> int:
+    def _append_event(
+        self, kind: str, payload: Mapping[str, Any], *, created_at: str | None = None,
+    ) -> int:
         cursor = self._connection.execute(
             "INSERT INTO events(kind, created_at, payload) VALUES (?, ?, ?)",
-            (kind, _iso(datetime.now(tz=_IST)), _json(dict(payload))),
+            (kind, created_at or _iso(datetime.now(tz=_IST)), _json(dict(payload))),
         )
         return int(cursor.lastrowid)
 
@@ -552,7 +756,21 @@ def _signal_key_payload(signal: Signal) -> dict[str, str]:
 
 
 def _is_correction(patch_reason: str | None) -> bool:
-    return patch_reason is not None and patch_reason.strip().casefold() == "correction"
+    return patch_reason is not None and patch_reason.strip().casefold() in {"correction", "kite_eod"}
+
+
+def _same_bar_value(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    fields = ("symbol", "timeframe", "minute_start", "source", "open", "high", "low", "close", "volume")
+    return all(left.get(field) == right.get(field) for field in fields)
+
+
+def _parse_iso(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed.replace(tzinfo=_IST) if parsed.tzinfo is None else parsed.astimezone(_IST)
+
+
+def _minute_close(value: str) -> datetime:
+    return _parse_iso(value) + timedelta(minutes=1)
 
 
 def _iso(value: datetime | str) -> str:
