@@ -180,9 +180,33 @@ class Engine:
                 defaults = ({"entry_cutoff": self.live["short_entry_cutoff"],
                              "square_off": self.live["square_off"]}
                             if strategy["dir"] == "short" else None)
-                evaluated = evaluate_strategy_frame(strategy, frame, ctx, symbol, timeframe, defaults)
+                evaluated = self._safe_evaluate(strategy, frame, ctx, symbol, timeframe, defaults)
+                if evaluated is None:
+                    continue
                 self._record(strategy, symbol, timeframe, minutes, frame, ctx, evaluated, previous)
             self._evaluated[(symbol, timeframe)] = newest
+
+    def _safe_evaluate(self, strategy: Mapping[str, Any], frame: pd.DataFrame, ctx: Any, symbol: str,
+                       timeframe: str, defaults: Mapping[str, Any] | None) -> Any:
+        """Evaluate one strategy; a strategy that cannot be evaluated (e.g. missing benchmark data) is skipped,
+        logged once per strategy/timeframe, and never stops the other strategies."""
+
+        try:
+            if defaults is None:
+                return evaluate_strategy_frame(strategy, frame, ctx, symbol, timeframe)
+            return evaluate_strategy_frame(strategy, frame, ctx, symbol, timeframe, defaults)
+        except Exception as exc:  # noqa: BLE001 - isolation is the point
+            skipped = self.__dict__.setdefault("_skipped", set())
+            key = (str(strategy.get("id")), timeframe)
+            if key not in skipped:
+                skipped.add(key)
+                try:
+                    self.log.append_note(f"engine-skip|{key[0]}|{timeframe}|{self.day}", {
+                        "record_type": "engine_strategy_skipped", "strategy_id": key[0], "timeframe": timeframe,
+                        "symbol": symbol, "day": self.day, "error": f"{type(exc).__name__}: {exc}"[:300]})
+                except Exception:  # noqa: BLE001
+                    pass
+            return None
 
     def _evaluate_settled_higher_timeframes(self) -> None:
         """Evaluate full-history daily lanes only after their exchange candle is final."""
@@ -201,7 +225,9 @@ class Engine:
                 for strategy in self.strategies:
                     if timeframe not in strategy["tfs"] or not strategy["apply"](symbol, timeframe):
                         continue
-                    evaluated = evaluate_strategy_frame(strategy, frame, ctx, symbol, timeframe)
+                    evaluated = self._safe_evaluate(strategy, frame, ctx, symbol, timeframe, None)
+                    if evaluated is None:
+                        continue
                     self._record(strategy, symbol, timeframe, None, frame, ctx, evaluated, previous)
                 self._evaluated[(symbol, timeframe)] = newest
 
