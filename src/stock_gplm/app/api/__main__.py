@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, time as clock_time, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -20,9 +20,9 @@ from ..settings import load
 from ..strategy_library import StrategyLibrary
 from ..universe import LiveUniverse
 from .auth import TokenStore, ensure_users_file
-from .handlers import ApiContext, handle
+from .handlers import ApiContext, handle, strategies, today
 from .worker import ApiWorker
-from .reliability import append_uptime, live_readiness
+from .reliability import HourlyStorageProbe, IST, append_uptime, live_readiness
 
 
 LOGGER = logging.getLogger(__name__)
@@ -139,7 +139,29 @@ def build_context(
         universe=LiveUniverse(settings.home),
         users_path=users_path,
         uptime_dir=REPO / "state" / "uptime",
+        storage_probe=HourlyStorageProbe(REPO, event_log_path()),
     )
+
+
+def warm_response_cache(context: ApiContext) -> None:
+    """Populate the two cold-phone endpoints through their normal single-flight cache."""
+
+    context.response_cache.get(
+        "today?watchlist=nifty200&view=focus", time.monotonic,
+        lambda: today(context, {"watchlist": "nifty200", "view": "focus"}),
+    )
+    context.response_cache.get("strategies?", time.monotonic, lambda: strategies(context))
+
+
+def run_cache_warmer(context: ApiContext, stop: ThreadEvent, *, interval: float = 5.0) -> None:
+    while not stop.is_set():
+        local = datetime.now(IST)
+        if local.weekday() < 5 and clock_time(9, 0) <= local.time() <= clock_time(15, 45):
+            try:
+                warm_response_cache(context)
+            except Exception:
+                LOGGER.exception("API response-cache warm failed")
+        stop.wait(interval)
 
 
 def run_worker_loop(
@@ -197,6 +219,10 @@ def main() -> int:
     from ..cli import SupervisorClient
 
     context = build_context(ThreadLocalEventLog(log), notifier=notifier, supervisor_client=SupervisorClient())
+    try:
+        warm_response_cache(context)
+    except Exception:
+        LOGGER.exception("Initial API response-cache warm failed")
     worker = ApiWorker(worker_log, control_home() / "api-notifier-cursor.json", notifier)
     servers = [ApiServer((host, port), context)]
     tailscale = str(api.get("tailscale_host", "")).strip()
@@ -218,6 +244,9 @@ def main() -> int:
         name="api-worker", daemon=True,
     )
     worker_thread.start()
+    cache_stop = ThreadEvent()
+    cache_thread = Thread(target=run_cache_warmer, args=(context, cache_stop), name="api-cache-warmer", daemon=True)
+    cache_thread.start()
     try:
         while True:
             time.sleep(3600.0)
@@ -225,7 +254,9 @@ def main() -> int:
         return 0
     finally:
         worker_stop.set()
+        cache_stop.set()
         worker_thread.join(timeout=2.0)
+        cache_thread.join(timeout=2.0)
         for server in servers:
             server.shutdown()
             server.server_close()

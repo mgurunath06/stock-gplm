@@ -6,12 +6,14 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 import math
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .costs import leg, slippage_bps, validate_schedule
 from .eventlog import EventLog
 
 
 DEFAULT_SLIPPAGE_PCT = 0.0005  # 0.05% on each fill when costs do not specify it.
+IST = ZoneInfo("Asia/Kolkata")
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +154,52 @@ def track_paper_trade(
     }
 
 
+def paper_trade_entry(
+    alert: Mapping[str, Any],
+    bars: Sequence[Mapping[str, Any]],
+    *,
+    costs: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Return the first real paper fill, even while the trade remains open."""
+
+    direction = str(alert.get("direction", "long")).casefold()
+    if direction not in {"long", "short"}:
+        raise ValueError("paper alert direction must be 'long' or 'short'")
+    signal_close = _timestamp(alert.get("bar_time")) + _timeframe_delta(
+        str(alert.get("timeframe", "1m"))
+    )
+    model = _paper_costs(costs or {}, _profile(alert, direction))
+    limit = _entry_limit(alert)
+    for row in sorted((_bar(item) for item in bars), key=lambda item: item["time"]):
+        if row["time"] < signal_close:
+            continue
+        raw: float | None = None
+        if limit is None:
+            raw = row["open"]
+        elif direction == "long" and row["low"] <= limit:
+            raw = min(row["open"], limit)
+        elif direction == "short" and row["high"] >= limit:
+            raw = max(row["open"], limit)
+        if raw is None:
+            continue
+        key = str(alert.get("key") or _alert_key(alert))
+        return {
+            "signal_key": key,
+            "strategy_id": str(alert.get("strategy", alert.get("strategy_id", ""))),
+            "strategy_version": str(alert.get("version", alert.get("strategy_version", ""))),
+            "strategy_state": str(alert.get("strategy_state", "Active")),
+            "symbol": str(alert.get("symbol", "")),
+            "direction": direction,
+            "entry_time": row["time"].isoformat(),
+            "entry_price": round(_adverse_fill(raw, direction, entering=True, slippage=model.slippage), 8),
+            "stop": _optional_number(alert.get("stop")),
+            "target": _optional_number(alert.get("target")),
+            "state": "OPEN",
+            "fill_basis": "PAPER",
+        }
+    return None
+
+
 def run_paper_tracker(
     event_log: EventLog,
     *,
@@ -181,6 +229,11 @@ def run_paper_tracker(
     for (symbol, _minute), row in bars.items():
         by_symbol.setdefault(symbol, []).append(row)
     for key, alert in alerts.items():
+        entry = paper_trade_entry(
+            alert, by_symbol.get(str(alert.get("symbol", "")), ()), costs=costs
+        )
+        if entry is not None:
+            event_log.append_trade_open(key, entry)
         outcome = track_paper_trade(
             alert, by_symbol.get(str(alert.get("symbol", "")), ()), costs=costs, square_off=square_off
         )
@@ -310,9 +363,10 @@ def _profile(alert: Mapping[str, Any], direction: str) -> str:
 
 
 def _timestamp(value: Any) -> datetime:
-    if isinstance(value, datetime):
-        return value
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    # The reconciled bar table stores NSE wall-clock minutes without an offset.
+    # Normalise aware alert timestamps to the same IST wall clock before ordering.
+    return parsed.astimezone(IST).replace(tzinfo=None) if parsed.tzinfo is not None else parsed
 
 
 def _timeframe_delta(value: str) -> timedelta:
@@ -338,4 +392,7 @@ def _alert_key(alert: Mapping[str, Any]) -> str:
     return "|".join(str(alert.get(name, "")) for name in ("strategy", "version", "symbol", "timeframe", "bar_time"))
 
 
-__all__ = ["DEFAULT_SLIPPAGE_PCT", "PaperCosts", "run_paper_tracker", "track_paper_trade"]
+__all__ = [
+    "DEFAULT_SLIPPAGE_PCT", "PaperCosts", "paper_trade_entry", "run_paper_tracker",
+    "track_paper_trade",
+]

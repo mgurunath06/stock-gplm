@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import shutil
 import threading
+import time as monotonic_time
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
@@ -44,6 +45,67 @@ class SingleFlightCache:
     def clear(self) -> None:
         with self._guard:
             self._values.clear()
+
+
+@dataclass
+class HourlyStorageProbe:
+    """Compute expensive disk/folder sizes no more than once per hour."""
+
+    project_root: Path
+    event_log_path: Path
+    disk_root: Path = Path("H:/")
+    ttl_seconds: float = 3600.0
+    _cached_at: float = -1.0
+    _cached: dict[str, Any] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __call__(self) -> Mapping[str, Any]:
+        now = monotonic_time.monotonic()
+        if self._cached and now - self._cached_at < self.ttl_seconds:
+            return dict(self._cached)
+        with self._lock:
+            now = monotonic_time.monotonic()
+            if self._cached and now - self._cached_at < self.ttl_seconds:
+                return dict(self._cached)
+            try:
+                free_gb = shutil.disk_usage(self.disk_root).free / (1024 ** 3)
+            except OSError:
+                free_gb = None
+            try:
+                event_bytes = self.event_log_path.stat().st_size
+            except OSError:
+                event_bytes = None
+            folder_bytes = _folder_size(self.project_root)
+            self._cached = {
+                "h_free_gb": None if free_gb is None else round(free_gb, 2),
+                "event_log_mb": None if event_bytes is None else round(event_bytes / (1024 ** 2), 2),
+                "stock_gplm_folder_gb": round(folder_bytes / (1024 ** 3), 3),
+                "computed_at": datetime.now(IST).isoformat(),
+            }
+            self._cached_at = now
+            return dict(self._cached)
+
+
+def _folder_size(root: Path) -> int:
+    total = 0
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            children = list(directory.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if child.is_symlink():
+                    continue
+                if child.is_dir():
+                    pending.append(child)
+                elif child.is_file():
+                    total += child.stat().st_size
+            except OSError:
+                continue
+    return total
 
 
 def live_readiness(
@@ -134,7 +196,9 @@ def live_readiness(
         "updated_at": local.isoformat(),
         "facts": {"market_hours": market_hours, "bar_age_seconds": bar_age,
                   "kite_tick_age_seconds": tick_age, "engine_cursor_lag": lag,
-                  "gaps_open": gaps, "disk_free_gb": round(disk_free_gb, 2)},
+                  "gaps_open": gaps, "disk_free_gb": round(disk_free_gb, 2),
+                  "source_active": receiver.get("source_active", "none"),
+                  "kite": receiver.get("kite", "unknown"), "kite_ws": receiver.get("kite_ws", "off")},
     }
 
 
@@ -208,4 +272,4 @@ def _age(value: Any, now: datetime) -> int | None:
         return None
 
 
-__all__ = ["SingleFlightCache", "append_uptime", "live_readiness", "uptime_availability"]
+__all__ = ["HourlyStorageProbe", "SingleFlightCache", "append_uptime", "live_readiness", "uptime_availability"]

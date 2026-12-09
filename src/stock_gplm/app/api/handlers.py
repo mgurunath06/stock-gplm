@@ -60,7 +60,7 @@ _LOGIN_RATE_WINDOW = timedelta(minutes=15)
 _LOGIN_RATE_LIMIT = 5
 _READINESS_STEPS = ("SERVICE_UP", "AUTHENTICATED", "SUBSCRIBED", "FIRST_DATA_RECEIVED")
 _API_EVENT_KINDS = (
-    "signal", "alert", "outcome", "trace", "note", "audit", "confirmation", "drift",
+    "signal", "alert", "trade_open", "outcome", "trace", "note", "audit", "confirmation", "drift",
     "readiness", "sector", "storage", "heartbeat", "process_heartbeat", "process_status",
 )
 
@@ -90,6 +90,7 @@ class ApiContext:
     readiness_probe: Callable[[Any, datetime], Mapping[str, Any]] | None = None
     uptime_dir: Path | None = None
     constituents_path: Path | None = None
+    storage_probe: Callable[[], Mapping[str, Any]] | None = None
 
 
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -132,6 +133,11 @@ def _scoped(log: Any, kinds: Iterable[str], **bounds: Any) -> list[Event]:
 def _process_status_events(log: Any) -> list[Event]:
     reader = getattr(log, "process_status_events", None)
     return list(reader()) if callable(reader) else _scoped(log, ("process_status",))
+
+
+def _max_seq(log: Any, rows: Iterable[Event] = ()) -> int:
+    reader = getattr(log, "max_seq", None)
+    return int(reader()) if callable(reader) else max((int(row.seq) for row in rows), default=0)
 
 
 def _current_bar_events(log: Any, symbol: str) -> list[Event]:
@@ -279,24 +285,41 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
 
 
 def health(context: ApiContext, current_device_id: str | None = None) -> Response:
+    start_seq = _max_seq(context.event_log)
     all_events = _scoped(context.event_log, (
         "readiness", "storage", "heartbeat", "process_heartbeat", "note",
     )) + _process_status_events(context.event_log)
     now = _now(context)
-    days = _readiness_history(all_events, context.today or now.astimezone(IST).date())
     readiness = _live_readiness(context, now)
+    days = _readiness_history(all_events, context.today or now.astimezone(IST).date())
+    processes_rows = _health_processes(context, all_events, now)
+    collector = _collector_summary(all_events, now)
+    computed_storage = dict(context.storage_probe()) if context.storage_probe is not None else {}
+    storage = {**_storage_summary(all_events, now), **computed_storage}
+    facts = readiness.get("facts", {}) if isinstance(readiness.get("facts"), Mapping) else {}
+    kite_needs_login = str(collector.get("kite", "")).casefold() not in {
+        "valid", "ok", "ready", "authenticated", "connected",
+    }
     return _json(200, {
         "status": "ok",
-        "last_event_seq": (context.event_log.max_seq() if hasattr(context.event_log, "max_seq")
-                           else (all_events[-1].seq if all_events else 0)),
-        "readiness": {"steps": list(_READINESS_STEPS), "days": days, "live": readiness,
-                      **{key: readiness[key] for key in ("status", "state", "message", "reasons")}},
+        "last_event_seq": start_seq,
+        "readiness": {**readiness, "live": readiness, "steps": list(_READINESS_STEPS), "days": days},
         "readiness_history": days,
         "availability": uptime_availability(context.uptime_dir, context.today or now.astimezone(IST).date())
         if context.uptime_dir is not None else [],
-        "storage": _storage_summary(all_events, now),
-        "processes": _health_processes(context, all_events, now),
-        "collector": _collector_summary(all_events, now),
+        "storage": storage,
+        "processes": processes_rows,
+        "collector": collector,
+        "feed": {
+            "source": collector.get("source_active", "none"),
+            "kite_ws": collector.get("kite_ws", "off"),
+            "cloud_last_line_at": collector.get("cloud_last_line_at"),
+            "gaps_open": collector.get("gaps_open", facts.get("gaps_open", 0)),
+            "last_bar_at": collector.get("last_bar_at", collector.get("last_bar_time")),
+            "last_bar_age_seconds": facts.get("bar_age_seconds"),
+        },
+        "kite_login": {"needed": kite_needs_login, "status": collector.get("kite", "unknown"),
+                       "url": LOGIN_URL if kite_needs_login else None},
         "paired_devices": context.token_store.devices(),
         "current_device_id": current_device_id,
     })
@@ -447,11 +470,13 @@ def filter_today_signals(
 def today(context: ApiContext, query: Mapping[str, str]) -> Response:
     """Return the bounded, local-only data needed by the Today page."""
 
+    start_seq = _max_seq(context.event_log)
     day_str = (context.today or datetime.now(IST).date()).isoformat()
     day = day_str
     bar_events = _scoped(context.event_log, ("bar", "bar_correction"), created_at_min=day_str)
     signal_events = _scoped(context.event_log, ("signal",), created_at_min=day_str)
     outcome_events = _scoped(context.event_log, ("outcome",), created_at_min=day_str)
+    trade_open_events = _scoped(context.event_log, ("trade_open",), created_at_min=day_str)
     alert_events = _scoped(context.event_log, ("alert",), created_at_min=day_str)
     readiness_events = _scoped(context.event_log, ("readiness",), created_at_min=day_str)
     sector_events = _scoped(context.event_log, ("sector",), created_at_min=day_str)
@@ -465,7 +490,9 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
     timeframes = _csv_values(query.get("timeframes", query.get("tf", "")))
     sides = _csv_values(query.get("sides", query.get("side", "")))
     now = _now(context)
-    lifecycle = s68.lifecycle_rows(today_signal_events, alert_events, outcome_events, bars, now)
+    lifecycle = s68.lifecycle_rows(
+        today_signal_events, alert_events, outcome_events, bars, now, trade_open_events
+    )
     signal_counts: dict[str, int] = {}
     for row in raw_signals:
         symbol = _symbol(row)
@@ -474,14 +501,14 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
         event for event in outcome_events
         if event.kind == "outcome" and _event_day(_inner(event) or {}, event.created_at) == day
     ]
-    closed_keys = {str(event.payload.get("key", "")) for event in outcome_events if event.kind == "outcome"}
-    alerts = [event for event in alert_events if event.kind == "alert"
-              and _event_day(_inner(event) or {}, event.created_at) == day]
     history_start = (date.fromisoformat(day) - timedelta(days=35)).isoformat()
     history_signals = _scoped(context.event_log, ("signal",), created_at_min=history_start)
     history_alerts = _scoped(context.event_log, ("alert",), created_at_min=history_start)
     history_outcomes = _scoped(context.event_log, ("outcome",), created_at_min=history_start)
-    scoreboard = s68.strategy_scoreboard(history_signals, history_alerts, history_outcomes, date.fromisoformat(day))
+    history_opens = _scoped(context.event_log, ("trade_open",), created_at_min=history_start)
+    scoreboard = s68.strategy_scoreboard(
+        history_signals, history_alerts + history_opens, history_outcomes, date.fromisoformat(day)
+    )
     evidence_start = (date.fromisoformat(day) - timedelta(days=366)).isoformat()
     evidence = s68.positive_evidence(_scoped(context.event_log, ("note", "audit"), created_at_min=evidence_start))
     focus_ids = s68.focus_strategies(scoreboard, evidence)
@@ -503,8 +530,14 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
             readiness.get("facts"), Mapping) else 0
     decisions = s68.decision_rows(_decision_rows(context, drift_events), scoreboard, open_gaps,
                                   readiness, LOGIN_URL)
+    focus_lifecycle = [row for row in lifecycle if str(
+        row.get("strategy", row.get("strategy_id", ""))
+    ) in focus_ids] if focus_ids else lifecycle
+    all_numbers = s68.lifecycle_numbers(lifecycle)
+    focus_numbers = s68.lifecycle_numbers(focus_lifecycle)
     return _json(200, {
         "date": day,
+        "last_event_seq": start_seq,
         "readiness": readiness,
         "watchlists": universe,
         "indices": [_index_summary(name, aliases, bars) for name, aliases in (
@@ -522,9 +555,10 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
         "numbers": {
             "signals": len(raw_signals),
             "paper_trades": len(outcomes),
-            "open": sum(str(event.payload.get("key", "")) not in closed_keys for event in alerts),
-            "closed_net_r": round(sum(float((_inner(event) or {}).get("r_multiple", 0.0) or 0.0)
-                                      for event in outcomes), 4),
+            "open": all_numbers["open"],
+            "closed_net_r": all_numbers["closed_net_r"],
+            "focus": focus_numbers,
+            "all": all_numbers,
         },
     })
 
@@ -817,6 +851,7 @@ def stock(context: ApiContext, raw_symbol: str) -> Response:
 def stock_bars(context: ApiContext, raw_symbol: str, query: Mapping[str, str]) -> Response:
     """Return corrected local candles and the engine's exact EMA convention."""
 
+    start_seq = _max_seq(context.event_log)
     symbol = raw_symbol.upper().removesuffix("-EQ")
     timeframe = query.get("tf", "15m").strip() or "15m"
     by_time: dict[str, dict[str, Any]] = {}
@@ -867,20 +902,24 @@ def stock_bars(context: ApiContext, raw_symbol: str, query: Mapping[str, str]) -
         "symbol": symbol,
         "timeframe": timeframe,
         "candles": candles,
-        "trust": _stock_trust(all_events, candles, timeframe, _now(context).astimezone(IST)),
+        "last_event_seq": start_seq,
+        "trust": {**_stock_trust(all_events, candles, timeframe, _now(context).astimezone(IST)),
+                  "readiness": _live_readiness(context, _now(context))},
     })
 
 
 def stock_fires(context: ApiContext, raw_symbol: str) -> Response:
     """Return every locally recorded Active/Shadow fire and its paper outcome."""
 
+    start_seq = _max_seq(context.event_log)
     symbol = raw_symbol.upper().removesuffix("-EQ")
-    events = _scoped(context.event_log, ("signal", "alert", "outcome", "note"))
+    events = _scoped(context.event_log, ("signal", "alert", "trade_open", "outcome", "note"))
     current_bars = _current_bar_events(context.event_log, symbol)
     latest_close: float | None = None
     for bar_event in current_bars:
         bar = bar_event.payload.get("bar", {})
-        if isinstance(bar, Mapping) and _symbol(bar) == symbol:
+        if (isinstance(bar, Mapping) and _symbol(bar) == symbol
+                and str(bar.get("timeframe", "1m")) == "1m"):
             value = bar.get("close", bar.get("c"))
             try:
                 latest_close = float(value)
@@ -888,6 +927,7 @@ def stock_fires(context: ApiContext, raw_symbol: str) -> Response:
                 pass
     found_symbol = False
     outcomes: dict[str, Mapping[str, Any]] = {}
+    opened: dict[str, Mapping[str, Any]] = {}
     for event in events:
         payload = _inner(event)
         if isinstance(payload, Mapping) and _symbol(payload) == symbol:
@@ -896,6 +936,10 @@ def stock_fires(context: ApiContext, raw_symbol: str) -> Response:
             key = str(event.payload.get("key", payload.get("key", "")))
             if key:
                 outcomes[key] = payload
+        elif event.kind == "trade_open" and isinstance(payload, Mapping):
+            key = str(event.payload.get("key", payload.get("signal_key", ""))).removeprefix("trade-open:")
+            if key:
+                opened[key] = payload
     if not found_symbol:
         return _json(404, {"error": "unknown_symbol", "symbol": symbol})
 
@@ -912,6 +956,8 @@ def stock_fires(context: ApiContext, raw_symbol: str) -> Response:
         key = str(event.payload.get("key", payload.get("key", "")))
         outcome = outcomes.get(key, {})
         row = {"seq": event.seq, "key": key, **dict(payload)}
+        if key in opened:
+            row.update(dict(opened[key]))
         row["strategy"] = strategy
         row["state"] = state or "Active"
         row["side"] = _side_name(payload.get("direction", payload.get("side", "long")))
@@ -924,6 +970,7 @@ def stock_fires(context: ApiContext, raw_symbol: str) -> Response:
     today_fires = [row for row in fires if str(row.get("bar_time", row.get("time", ""))).startswith(today_day)]
     return _json(200, {
         "symbol": symbol,
+        "last_event_seq": start_seq,
         "fires": fires,
         "today_fires": today_fires,
         "open_plan": _open_plan(fires, outcomes),
@@ -1030,10 +1077,19 @@ def _stock_trust(events: Iterable[Event], candles: list[dict[str, Any]], timefra
 
 
 def strategies(context: ApiContext) -> Response:
+    start_seq = _max_seq(context.event_log)
     inventory = context.strategy_library.load(record=False)
     saved = context.strategy_library.state().get("strategies") or {}
+    day = context.today or _now(context).astimezone(IST).date()
+    history_start = (day - timedelta(days=35)).isoformat()
+    history_signals = _scoped(context.event_log, ("signal",), created_at_min=history_start)
+    history_alerts = _scoped(context.event_log, ("alert", "trade_open"), created_at_min=history_start)
+    history_outcomes = _scoped(context.event_log, ("outcome",), created_at_min=history_start)
+    scoreboard = {row["strategy"]: row for row in s68.strategy_scoreboard(
+        history_signals, history_alerts, history_outcomes, day
+    )}
     outcomes: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
-    for event in _scoped(context.event_log, ("outcome",)):
+    for event in history_outcomes:
         payload = _inner(event)
         if event.kind == "outcome" and isinstance(payload, Mapping):
             key = (str(payload.get("strategy_id", payload.get("strategy", ""))),
@@ -1063,8 +1119,16 @@ def strategies(context: ApiContext) -> Response:
                 "average_net_return_pct": _average(paper, "net_return_pct"),
                 "average_r_multiple": _average(paper, "r_multiple"),
             },
+            "scoreboard": scoreboard.get(strategy_id, {
+                "strategy": strategy_id,
+                "today": {"signals": 0, "triggered": 0, "closed": 0, "win_pct": None,
+                          "net_r": 0.0, "avg_r": None},
+                "last20": {"signals": 0, "triggered": 0, "closed": 0, "win_pct": None,
+                           "net_r": 0.0, "avg_r": None},
+            }),
         })
-    return _json(200, {"strategies": rows})
+    rows.sort(key=lambda row: (-float(row["scoreboard"]["last20"]["net_r"]), row["id"]))
+    return _json(200, {"strategies": rows, "last_event_seq": start_seq})
 
 
 def strategy_versions(context: ApiContext, strategy_id: str) -> Response:
@@ -1188,6 +1252,15 @@ def why(context: ApiContext, query: Mapping[str, str]) -> Response:
     for event in _scoped(context.event_log, ("trace",), newest_first=True):
         if event.kind == "trace" and str(event.payload.get("key", "")) == wanted_key:
             trace = event.payload.get("payload")
+            if isinstance(trace, Mapping):
+                trace = dict(trace)
+                conditions = []
+                for condition in trace.get("conditions", ()):
+                    if not isinstance(condition, Mapping):
+                        continue
+                    expression = str(condition.get("expression", ""))
+                    conditions.append({**dict(condition), "words": _rule_words(expression)})
+                trace["conditions"] = conditions
             return _json(200, {"ok": True, "trace": trace,
                                "first_failing_condition": trace.get("first_failing_condition") if isinstance(trace, Mapping) else None})
     return _json(404, {"ok": False, "error": "fired signal trace not found"})
@@ -1222,12 +1295,18 @@ def events(context: ApiContext, query: Mapping[str, str]) -> Response:
     except ValueError:
         return _json(400, {"error": "since must be an integer and wait must be a number"})
 
+    latest_seq = _max_seq(context.event_log)
+    if since == 0 or latest_seq - since > 500:
+        marker = f"id: {latest_seq}\n: caught-up\n\n".encode("utf-8")
+        return 200, {"Content-Type": "text/event-stream; charset=utf-8",
+                     "Cache-Control": "no-cache"}, (marker,)
+
     deadline = time.monotonic() + wait_seconds
     selected: list[Event] = []
     while True:
         candidates = _scoped(
-            context.event_log, ("signal", "alert", "outcome", "note", "process_status"),
-            seq_min=since + 1, limit=500,
+            context.event_log, ("signal", "alert", "trade_open", "outcome", "note", "process_status"),
+            seq_min=since + 1, limit=501,
         )
         selected = [event for event in candidates if _ui_relevant(event)][:500]
         if selected or time.monotonic() >= deadline:
@@ -1251,7 +1330,7 @@ _UI_NOTE_TYPES = frozenset({
 
 
 def _ui_relevant(event: Event) -> bool:
-    if event.kind in {"signal", "alert", "outcome"}:
+    if event.kind in {"signal", "alert", "trade_open", "outcome"}:
         return True
     if event.kind == "process_status":
         return bool(event.payload.get("state_changed", True))
@@ -2480,6 +2559,16 @@ def _matches(row: Mapping[str, Any], query: Mapping[str, str], names: Mapping[st
 def _average(rows: list[Mapping[str, Any]], field: str) -> float | None:
     values = [float(row[field]) for row in rows if row.get(field) is not None]
     return None if not values else round(sum(values) / len(values), 8)
+
+
+def _rule_words(expression: str) -> str:
+    if not expression.strip():
+        return "Condition recorded without a rule expression."
+    try:
+        from ..text_screener import rule_to_words
+        return rule_to_words(expression)
+    except (TypeError, ValueError):
+        return "This configured condition was evaluated for the signal."
 
 
 def _strategy_scope(definition: Mapping[str, Any]) -> dict[str, Any]:

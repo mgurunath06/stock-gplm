@@ -32,7 +32,8 @@ def signal_key(row: Mapping[str, Any]) -> str:
 
 
 def _event_key(event: Any, payload: Mapping[str, Any]) -> str:
-    return str(event.payload.get("key", payload.get("key", payload.get("signal_key", ""))))
+    key = str(event.payload.get("key", payload.get("key", payload.get("signal_key", ""))))
+    return key.removeprefix("trade-open:") if getattr(event, "kind", "") == "trade_open" else key
 
 
 def _number(value: Any) -> float | None:
@@ -54,6 +55,17 @@ def _time(value: Any) -> datetime | None:
 def _r_text(value: Any, default: str = "") -> str:
     number = _number(value)
     return default if number is None else f"{number:+.2f}R"
+
+
+def _exit_type(reason: str) -> str:
+    upper = reason.upper()
+    if "TRAIL" in upper:
+        return "Trail"
+    if "TARGET" in upper:
+        return "Target"
+    if "STOP" in upper:
+        return "Stop"
+    return "Square-off"
 
 
 def _lifecycle(row: dict[str, Any], outcome: Mapping[str, Any] | None,
@@ -92,17 +104,15 @@ def _lifecycle(row: dict[str, Any], outcome: Mapping[str, Any] | None,
         result["entry"] = _number(outcome.get("entry_price")) or entry
         result["display_entry"] = result["entry"] or reference
         result["entry_time"] = outcome.get("entry_time", row.get("entry_time"))
-        if "TARGET" in reason:
-            result["lifecycle"] = f"Target hit {_r_text(net_r, '+2.00R')}"
-            result["lifecycle_state"] = "target"
-        elif "STOP" in reason:
-            result["lifecycle"] = f"Stopped {_r_text(net_r, '-1.00R')}"
-            result["lifecycle_state"] = "stopped"
-        elif reason in {"EXPIRED", "CANCELLED", "CANCELED", "PENDING_ENTRY"}:
+        if reason in {"EXPIRED", "CANCELLED", "CANCELED", "PENDING_ENTRY"}:
             result["lifecycle"] = "Expired"
             result["lifecycle_state"] = "expired"
         else:
-            result["lifecycle"] = f"Squared off {_r_text(net_r, '0.00R')}"
+            value = _number(net_r) or 0.0
+            result_name = "Win" if value > 0 else "Loss" if value < 0 else "Flat"
+            exit_type = _exit_type(reason)
+            result["exit_type"] = exit_type
+            result["lifecycle"] = f"{result_name} {_r_text(value, '0.00R')} · {exit_type}"
             result["lifecycle_state"] = "closed"
         return result
 
@@ -129,7 +139,7 @@ def lifecycle_for_row(row: Mapping[str, Any], outcome: Mapping[str, Any] | None,
 
 def lifecycle_rows(signal_events: Iterable[Any], alert_events: Iterable[Any],
                    outcome_events: Iterable[Any], bars: Mapping[str, list[dict[str, Any]]],
-                   now: datetime) -> list[dict[str, Any]]:
+                   now: datetime, trade_open_events: Iterable[Any] = ()) -> list[dict[str, Any]]:
     alerts: dict[str, Mapping[str, Any]] = {}
     for event in alert_events:
         payload = inner(event)
@@ -142,18 +152,45 @@ def lifecycle_rows(signal_events: Iterable[Any], alert_events: Iterable[Any],
         key = _event_key(event, payload)
         if key:
             outcomes[key] = payload
+    opened: dict[str, Mapping[str, Any]] = {}
+    for event in trade_open_events:
+        payload = inner(event)
+        key = _event_key(event, payload)
+        if key:
+            opened[key] = payload
     rows: list[dict[str, Any]] = []
     for event in signal_events:
         row = signal_row(event)
         key = signal_key(row)
         if key in alerts:
             row.update(dict(alerts[key]))
+        if key in opened:
+            row.update(dict(opened[key]))
         row["key"] = key
         symbol = str(row.get("symbol", "")).upper().removesuffix("-EQ")
-        latest = bars.get(symbol, [])[-1] if bars.get(symbol) else {}
+        symbol_bars = bars.get(symbol, [])
+        minute_bars = [item for item in symbol_bars if str(item.get("timeframe", "1m")) == "1m"]
+        latest = (minute_bars or symbol_bars)[-1] if symbol_bars else {}
         close = _number(latest.get("close", latest.get("c")))
         rows.append(_lifecycle(row, outcomes.get(key), close, now))
     return rows
+
+
+def lifecycle_numbers(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summarise closed and currently-triggered rows for the Today cards."""
+
+    materialised = list(rows)
+    closed_values = [float(row["net_r"]) for row in materialised if row.get("net_r") is not None]
+    opened = [row for row in materialised if row.get("lifecycle_state") == "triggered"]
+    return {
+        "closed": len(closed_values),
+        "closed_net_r": round(sum(closed_values), 4),
+        "win_pct": None if not closed_values else round(
+            100 * sum(value > 0 for value in closed_values) / len(closed_values), 2
+        ),
+        "open": len(opened),
+        "open_live_r": round(sum(float(row.get("live_r") or 0.0) for row in opened), 4),
+    }
 
 
 def group_rows(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -311,5 +348,5 @@ def decision_rows(existing: Iterable[Mapping[str, Any]], scoreboard: Iterable[Ma
     return rows
 
 
-__all__ = ["decision_rows", "focus_strategies", "group_rows", "lifecycle_for_row", "lifecycle_rows", "positive_evidence",
+__all__ = ["decision_rows", "focus_strategies", "group_rows", "lifecycle_for_row", "lifecycle_numbers", "lifecycle_rows", "positive_evidence",
            "sector_summaries", "signal_key", "strategy_scoreboard"]

@@ -40,7 +40,7 @@ def test_lifecycle_grouping_rr_age_late_and_live_r() -> None:
     assert rows[0]["lifecycle"] == "Waiting entry" and rows[0]["display_entry"] == 100
     assert rows[0]["rr"] == 2 and rows[0]["late"] is True and rows[0]["age_minutes"] >= 0
     assert rows[1]["lifecycle"].startswith("Triggered @100.00") and rows[1]["live_r"] == 1
-    assert rows[2]["lifecycle"] == "Target hit +2.10R"
+    assert rows[2]["lifecycle"] == "Win +2.10R · Target"
     groups = info.group_rows(rows)
     ccc = next(row for row in groups if row["symbol"] == "CCC")
     assert ccc["strategy_count"] == 2 and ccc["strategy"] == "2 strategies agree"

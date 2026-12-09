@@ -389,6 +389,11 @@ class EventLog:
     ) -> int | None:
         return self._append_keyed("outcomes", "outcome_key", outcome_key, payload, "outcome", signal_id=signal_id)
 
+    def append_trade_open(self, outcome_key: str, payload: Mapping[str, Any]) -> int | None:
+        """Record an idempotent paper entry before its eventual outcome exists."""
+
+        return self._append_keyed("notes", "note_key", f"trade-open:{outcome_key}", payload, "trade_open")
+
     def append_note(self, note_key: str, payload: Mapping[str, Any]) -> int | None:
         return self._append_keyed("notes", "note_key", note_key, payload, "note")
 
@@ -814,7 +819,7 @@ class ThreadLocalEventLog:
     """
 
     _WRITE_METHODS = frozenset({
-        "append_bar", "append_signal", "append_trace", "append_outcome", "append_note",
+        "append_bar", "append_signal", "append_trace", "append_outcome", "append_trade_open", "append_note",
         "append_alert", "set_process_status", "record_gap", "refresh_gaps",
         "mark_reconciliation_done", "mark_symbol_reconciliation_done", "compact",
     })

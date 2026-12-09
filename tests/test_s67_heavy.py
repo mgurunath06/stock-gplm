@@ -57,5 +57,7 @@ def test_two_million_bar_events_do_not_slow_today_or_leak_into_events(tmp_path: 
     assert elapsed < 1.0
     status, _, stream = events(context, {"since": "0", "wait": "0"})
     assert status == 200
-    assert b"".join(stream) == b""
+    body = b"".join(stream)
+    # S69: a cold cursor gets only a tiny caught-up marker, never history or bar payloads
+    assert len(body) < 1024 and b"bar" not in body.replace(b"caught-up", b"")
     log.close()

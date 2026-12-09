@@ -65,7 +65,7 @@ def test_events_are_compact_relevant_and_never_include_bar_payloads(tmp_path: Pa
                        "test", "2026-12-09T10:01+05:30"))
     log.append_signal(Signal("ema", "1", "RELIANCE", "1m", "2026-12-09T10:00+05:30", {}))
     context = ApiContext(log, _Library(), _Tokens())  # type: ignore[arg-type]
-    status, _, raw = _call(context, "/api/v1/events?since=0&wait=0")
+    status, _, raw = _call(context, "/api/v1/events?since=1&wait=0")
     wire = raw.decode()
     assert status == 200
     assert '"kind":"signal"' in wire

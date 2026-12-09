@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Stock GPLM API",
-    "version": "1.9.0"
+    "version": "1.10.0"
   },
   "servers": [
     {
@@ -61,6 +61,8 @@
           "storage",
           "processes",
           "collector",
+          "feed",
+          "kite_login",
           "paired_devices",
           "current_device_id"
         ],
@@ -84,6 +86,12 @@
             }
           },
           "collector": {
+            "type": "object"
+          },
+          "feed": {
+            "type": "object"
+          },
+          "kite_login": {
             "type": "object"
           },
           "paired_devices": {
@@ -222,6 +230,7 @@
         "type": "object",
         "required": [
           "date",
+          "last_event_seq",
           "readiness",
           "watchlists",
           "indices",
@@ -238,6 +247,9 @@
           "date": {
             "type": "string",
             "format": "date"
+          },
+          "last_event_seq": {
+            "type": "integer"
           },
           "readiness": {
             "type": "object"
@@ -336,6 +348,7 @@
         "required": [
           "symbol",
           "timeframe",
+          "last_event_seq",
           "candles",
           "trust"
         ],
@@ -345,6 +358,9 @@
           },
           "timeframe": {
             "type": "string"
+          },
+          "last_event_seq": {
+            "type": "integer"
           },
           "trust": {
             "type": "object"
@@ -380,6 +396,9 @@
           "symbol": {
             "type": "string"
           },
+          "last_event_seq": {
+            "type": "integer"
+          },
           "fires": {
             "type": "array",
             "items": {
@@ -409,9 +428,13 @@
       "Strategies": {
         "type": "object",
         "required": [
-          "strategies"
+          "strategies",
+          "last_event_seq"
         ],
         "properties": {
+          "last_event_seq": {
+            "type": "integer"
+          },
           "strategies": {
             "type": "array",
             "items": {
