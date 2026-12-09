@@ -195,7 +195,7 @@ def _consecutive_inside_band(
 
 def _outcomes(event_log: EventLog, strategy_id: str, version: str) -> list[tuple[int, float]]:
     matches: list[tuple[int, float]] = []
-    for event in event_log.tail(0):
+    for event in _events_of(event_log, "outcome"):
         if event.kind != "outcome":
             continue
         payload = event.payload.get("payload")
@@ -214,11 +214,20 @@ def _outcomes(event_log: EventLog, strategy_id: str, version: str) -> list[tuple
     return matches
 
 
+def _events_of(event_log: Any, kind: str) -> list[Event]:
+    """Read only one event kind (indexed); never scan the whole ledger on a request path."""
+
+    by_kind = getattr(event_log, "by_kind", None)
+    if callable(by_kind):
+        return list(by_kind((kind,)))
+    return [event for event in event_log.tail(0) if event.kind == kind]
+
+
 def _latest_status(
     event_log: EventLog, strategy_id: str, version: str
 ) -> tuple[Event, Mapping[str, Any]] | None:
     latest: tuple[Event, Mapping[str, Any]] | None = None
-    for event in event_log.tail(0):
+    for event in _events_of(event_log, "note"):
         if event.kind != "note":
             continue
         payload = event.payload.get("payload")
