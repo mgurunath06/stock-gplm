@@ -184,7 +184,7 @@ def run_worker_loop(
             try:
                 worker.process_once()
                 status_log.set_process_status("api", {**previous,
-                    "state": "running", "worker_last_ok_at": now.isoformat(), "worker_last_error": None,
+                    "state": "running", "worker_last_ok_at": now.isoformat(), "worker_last_error": None, "paper_errors": dict(sorted(__import__("stock_gplm.app.api.worker", fromlist=["PAPER_ERRORS"]).PAPER_ERRORS.items(), key=lambda kv: -kv[1])[:5]),
                 })
             except Exception as exc:  # noqa: BLE001 - one failed cycle is status, not process death
                 LOGGER.exception("API background worker cycle failed")

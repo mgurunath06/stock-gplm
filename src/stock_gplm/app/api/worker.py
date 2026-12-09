@@ -134,6 +134,9 @@ def _phone_note(note: Mapping[str, Any], envelope: Mapping[str, Any], event_seq:
             result.pop(key, None)
     return result
 
+PAPER_ERRORS: dict[str, int] = {}
+
+
 def run_open_paper_trackers(event_log: EventLog) -> int:
     """Run S26 once per open alert with its own timeframe's completed EMA20."""
 
@@ -159,7 +162,8 @@ def run_open_paper_trackers(event_log: EventLog) -> int:
         try:
             view = _PaperView(event_log, all_events, alert_event, str(alert.get("timeframe", "1m")))
             written += run_paper_tracker(view)  # type: ignore[arg-type]
-        except Exception:  # noqa: BLE001 - one bad alert must never take the API down
+        except Exception as exc:  # noqa: BLE001 - one bad alert must never take the API down, but never hide it
+            PAPER_ERRORS[type(exc).__name__ + ": " + str(exc)[:160]] = PAPER_ERRORS.get(type(exc).__name__ + ": " + str(exc)[:160], 0) + 1
             continue
     return written
 
@@ -177,6 +181,9 @@ class _PaperView:
 
     def append_outcome(self, key: str, payload: Mapping[str, Any], *, signal_id: int | None = None) -> int | None:
         return self.target.append_outcome(key, payload, signal_id=signal_id)
+
+    def append_trade_open(self, key: str, payload: Mapping[str, Any]) -> int | None:
+        return self.target.append_trade_open(key, payload)
 
 
 def _enrich_events(events: list[Event], alert: Event, timeframe: str) -> list[Event]:
