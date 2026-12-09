@@ -5,6 +5,7 @@ import csv
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
@@ -88,9 +89,10 @@ def _lifecycle(row: dict[str, Any], outcome: Mapping[str, Any] | None,
         result["rr"] = None
     bar_at = _time(row.get("bar_time", row.get("time")))
     if bar_at is not None:
-        local_now = now if now.tzinfo is not None or bar_at.tzinfo is None else now.replace(tzinfo=bar_at.tzinfo)
-        if local_now.tzinfo is not None and bar_at.tzinfo is None:
-            bar_at = bar_at.replace(tzinfo=local_now.tzinfo)
+        # Bar times are IST wall-clock; compare both sides in IST (now may arrive as UTC-aware).
+        _ist = ZoneInfo("Asia/Kolkata")
+        local_now = now.astimezone(_ist) if now.tzinfo is not None else now.replace(tzinfo=_ist)
+        bar_at = bar_at.astimezone(_ist) if bar_at.tzinfo is not None else bar_at.replace(tzinfo=_ist)
         result["age_minutes"] = max(0, int((local_now - bar_at).total_seconds() // 60))
     else:
         result["age_minutes"] = None
