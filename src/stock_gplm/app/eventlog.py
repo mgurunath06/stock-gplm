@@ -71,24 +71,33 @@ class EventLog:
     manager and is safe to open concurrently with instances in other processes.
     """
 
-    def __init__(self, path: str | Path, *, busy_timeout_ms: int = 5_000) -> None:
+    def __init__(
+        self, path: str | Path, *, busy_timeout_ms: int = 5_000, read_only: bool = False,
+    ) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         # The API serves requests on several threads (ThreadingHTTPServer); one
         # connection is shared and every public method holds this lock, so a
         # multi-statement write is never interleaved with another thread's call.
         self._lock = threading.RLock()
+        target = f"file:{self.path.resolve().as_posix()}?mode=ro" if read_only else str(self.path)
         self._connection = sqlite3.connect(
-            self.path,
+            target,
             timeout=busy_timeout_ms / 1_000,
             isolation_level=None,
             check_same_thread=False,
+            uri=read_only,
         )
         self._connection.row_factory = sqlite3.Row
         self._connection.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
-        self._connection.execute("PRAGMA journal_mode = WAL")
-        self._connection.execute("PRAGMA synchronous = NORMAL")
-        self._create_schema()
+        if read_only:
+            self._connection.execute("PRAGMA query_only = ON")
+        else:
+            self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.execute("PRAGMA synchronous = NORMAL")
+            self._create_schema()
 
     def __enter__(self) -> EventLog:
         return self
@@ -411,7 +420,8 @@ class EventLog:
             if not state_changed and not due:
                 return None
             seq = self._append_event(
-                "process_status", {"process": process, "payload": dict(payload), "updated_at": updated_at},
+                "process_status", {"process": process, "payload": dict(payload), "updated_at": updated_at,
+                                   "state_changed": state_changed},
                 created_at=updated_at,
             )
             self._connection.execute(
@@ -796,4 +806,41 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
-__all__ = ["Bar", "Event", "EventLog", "Signal", "canonical_minute"]
+class ThreadLocalEventLog:
+    """Route reads to one read-only SQLite connection per request thread.
+
+    Mutations continue through the process writer.  WAL readers therefore do
+    not queue behind that writer's Python lock or an unrelated slow read.
+    """
+
+    _WRITE_METHODS = frozenset({
+        "append_bar", "append_signal", "append_trace", "append_outcome", "append_note",
+        "append_alert", "set_process_status", "record_gap", "refresh_gaps",
+        "mark_reconciliation_done", "mark_symbol_reconciliation_done", "compact",
+    })
+
+    def __init__(self, writer: EventLog, *, busy_timeout_ms: int = 1_000) -> None:
+        self.writer = writer
+        self.path = writer.path
+        self._busy_timeout_ms = busy_timeout_ms
+        self._local = threading.local()
+
+    def reader(self) -> EventLog:
+        reader = getattr(self._local, "reader", None)
+        if reader is None:
+            reader = EventLog(self.path, busy_timeout_ms=self._busy_timeout_ms, read_only=True)
+            self._local.reader = reader
+        return reader
+
+    def __getattr__(self, name: str) -> Any:
+        target = self.writer if name in self._WRITE_METHODS else self.reader()
+        return getattr(target, name)
+
+    def close_thread(self) -> None:
+        reader = getattr(self._local, "reader", None)
+        if reader is not None:
+            reader.close()
+            del self._local.reader
+
+
+__all__ = ["Bar", "Event", "EventLog", "Signal", "ThreadLocalEventLog", "canonical_minute"]

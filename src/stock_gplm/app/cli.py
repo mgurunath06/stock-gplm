@@ -1132,14 +1132,17 @@ def cmd_supervise(args: argparse.Namespace) -> int:
     """Run the supervisor and its authenticated loopback control endpoint in this process."""
 
     event_log = None
+    instance = None
     factory = getattr(args, "supervisor_factory", None)
     if factory is not None:
         supervisor = factory(args)
     else:
         from .eventlog import EventLog
-        from .supervisor import Supervisor
+        from .supervisor import Supervisor, SupervisorInstance
 
         _control_home().mkdir(parents=True, exist_ok=True)
+        instance = SupervisorInstance(_control_home())
+        instance.acquire()
         event_log = EventLog(_control_home() / "supervisor-events.sqlite3")
         supervisor = Supervisor(event_log)
     token = secrets.token_urlsafe(32)
@@ -1148,10 +1151,14 @@ def cmd_supervise(args: argparse.Namespace) -> int:
     try:
         _write_control_file(control_file, server.server_port, token)
         supervisor.start()
+        if instance is not None:
+            instance.write_children(supervisor.status_snapshot())
         server.timeout = 0.5
         _p(f"Stock GPLM supervisor listening on 127.0.0.1:{server.server_port}")
         while True:
             supervisor.tick()
+            if instance is not None:
+                instance.write_children(supervisor.status_snapshot())
             server.handle_request()
     except KeyboardInterrupt:
         _p("Stopping Stock GPLM supervisor.")
@@ -1165,6 +1172,8 @@ def cmd_supervise(args: argparse.Namespace) -> int:
             pass
         if event_log is not None:
             event_log.close()
+        if instance is not None:
+            instance.release()
 
 
 def cmd_library(args: argparse.Namespace) -> int:

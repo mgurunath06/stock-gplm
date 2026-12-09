@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import os
 from pathlib import Path
-from threading import Thread
+from threading import Event as ThreadEvent, Thread
 import time
 from typing import Any
 
-from ..eventlog import EventLog
+from ..eventlog import EventLog, ThreadLocalEventLog
 from ..live_lab import REPO
 from ..notify_ntfy import NtfyNotifier
 from ..receiver import control_home, event_log_path
@@ -21,6 +22,7 @@ from ..universe import LiveUniverse
 from .auth import TokenStore, ensure_users_file
 from .handlers import ApiContext, handle
 from .worker import ApiWorker
+from .reliability import append_uptime, live_readiness
 
 
 LOGGER = logging.getLogger(__name__)
@@ -65,7 +67,12 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 size = -1
             if size < 0 or size > 64 * 1024:
-                self.send_error(400, "invalid request size")
+                payload = json.dumps({"error": "invalid request size", "where": self.path}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
                 return
             body = self.rfile.read(size)
         request = {
@@ -101,7 +108,7 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
 
 
 def build_context(
-    event_log: EventLog | None = None,
+    event_log: Any = None,
     *,
     notifier: Any = None,
     supervisor_client: Any = None,
@@ -131,7 +138,48 @@ def build_context(
         trusted_tailscale_logins=_trusted_tailscale_logins(api),
         universe=LiveUniverse(settings.home),
         users_path=users_path,
+        uptime_dir=REPO / "state" / "uptime",
     )
+
+
+def run_worker_loop(
+    worker: ApiWorker,
+    status_log: EventLog,
+    stop: ThreadEvent,
+    *,
+    uptime_dir: Path,
+    interval: float = 60.0,
+) -> None:
+    """Run worker cycles without allowing any exception to leave this thread."""
+
+    while not stop.is_set():
+        now = datetime.now(timezone.utc)
+        try:
+            previous: dict[str, Any] = {}
+            for event in status_log.process_status_events():
+                if event.payload.get("process") == "api" and isinstance(event.payload.get("payload"), Mapping):
+                    previous = dict(event.payload["payload"])
+            try:
+                worker.process_once()
+                status_log.set_process_status("api", {**previous,
+                    "state": "running", "worker_last_ok_at": now.isoformat(), "worker_last_error": None,
+                })
+            except Exception as exc:  # noqa: BLE001 - one failed cycle is status, not process death
+                LOGGER.exception("API background worker cycle failed")
+                try:
+                    status_log.set_process_status("api", {**previous,
+                        "state": "running", "worker_last_error": str(exc) or type(exc).__name__,
+                    })
+                except Exception:
+                    LOGGER.exception("API worker failure status could not be recorded")
+            try:
+                readiness = live_readiness(status_log, now)
+                append_uptime(uptime_dir, now, "ok" if readiness["status"] == "green" else "degraded")
+            except Exception:  # uptime evidence must not affect serving or the next worker cycle
+                LOGGER.exception("API uptime sample failed")
+        except Exception:  # even status-read failures must not end the daemon loop
+            LOGGER.exception("API background cycle setup failed")
+        stop.wait(interval)
 
 
 def main() -> int:
@@ -142,12 +190,14 @@ def main() -> int:
     if host in {"0.0.0.0", "::"}:
         raise ValueError("the API default interface must not be a wildcard address")
     port = int(api.get("port", 8766))
-    log = EventLog(event_log_path())
+    log_path = event_log_path()
+    log = EventLog(log_path)
+    worker_log = EventLog(log_path)
     notifier = NtfyNotifier()
     from ..cli import SupervisorClient
 
-    context = build_context(log, notifier=notifier, supervisor_client=SupervisorClient())
-    worker = ApiWorker(log, control_home() / "api-notifier-cursor.json", notifier)
+    context = build_context(ThreadLocalEventLog(log), notifier=notifier, supervisor_client=SupervisorClient())
+    worker = ApiWorker(worker_log, control_home() / "api-notifier-cursor.json", notifier)
     servers = [ApiServer((host, port), context)]
     tailscale = str(api.get("tailscale_host", "")).strip()
     if tailscale:
@@ -160,17 +210,27 @@ def main() -> int:
         thread.start()
     log.set_process_status("api", {"state": "running", "interfaces": [server.server_address[0] for server in servers],
                                    "port": port})
+    worker_stop = ThreadEvent()
+    worker_thread = Thread(
+        target=run_worker_loop,
+        args=(worker, worker_log, worker_stop),
+        kwargs={"uptime_dir": REPO / "state" / "uptime"},
+        name="api-worker", daemon=True,
+    )
+    worker_thread.start()
     try:
         while True:
-            worker.process_once()
-            time.sleep(60.0)
+            time.sleep(3600.0)
     except KeyboardInterrupt:
         return 0
     finally:
+        worker_stop.set()
+        worker_thread.join(timeout=2.0)
         for server in servers:
             server.shutdown()
             server.server_close()
         notifier.close()
+        worker_log.close()
         log.close()
 
 

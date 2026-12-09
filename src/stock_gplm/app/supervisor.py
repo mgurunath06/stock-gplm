@@ -9,6 +9,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import signal
 import subprocess
 import sys
 from typing import Protocol
@@ -25,6 +29,80 @@ DEFAULT_COMMANDS: dict[str, tuple[str, ...]] = {
                          ("research", "research_process"))
 }
 DO_NOT_RESTART_EXIT_CODES = frozenset({78})
+
+
+class SupervisorInstance:
+    """Atomic single-instance lease plus recoverable child-PID inventory."""
+
+    def __init__(self, home: Path, *, terminate: Callable[[int, int], None] = os.kill) -> None:
+        self.home = Path(home)
+        self.lock_path = self.home / "supervisor.lock"
+        self.pid_path = self.home / "supervisor-pids.json"
+        self._terminate = terminate
+        self._owned = False
+
+    def acquire(self) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+        try:
+            existing = json.loads(self.lock_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            existing = {}
+        owner = int(existing.get("pid", 0) or 0)
+        if owner and owner != os.getpid() and _pid_alive(owner):
+            raise RuntimeError(f"supervisor is already running as PID {owner}")
+        try:
+            self.lock_path.unlink()
+        except FileNotFoundError:
+            pass
+        descriptor = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump({"pid": os.getpid()}, stream)
+        self._owned = True
+        self.kill_recorded_children()
+
+    def kill_recorded_children(self) -> None:
+        try:
+            record = json.loads(self.pid_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return
+        children = record.get("children", {})
+        if not isinstance(children, Mapping):
+            return
+        for name in PROCESS_NAMES:
+            try:
+                pid = int(children.get(name, 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if pid > 0 and pid != os.getpid() and _pid_alive(pid):
+                try:
+                    self._terminate(pid, signal.SIGTERM)
+                except (OSError, ProcessLookupError):
+                    pass
+
+    def write_children(self, snapshot: Mapping[str, Mapping[str, object]]) -> None:
+        children = {name: snapshot.get(name, {}).get("pid") for name in PROCESS_NAMES}
+        temporary = self.pid_path.with_name(f".{self.pid_path.name}.{os.getpid()}.tmp")
+        temporary.write_text(json.dumps({"supervisor_pid": os.getpid(), "children": children}) + "\n",
+                             encoding="utf-8")
+        os.replace(temporary, self.pid_path)
+
+    def release(self) -> None:
+        if not self._owned:
+            return
+        for path in (self.pid_path, self.lock_path):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        self._owned = False
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 class ChildProcess(Protocol):
@@ -257,4 +335,4 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-__all__ = ["DEFAULT_COMMANDS", "DO_NOT_RESTART_EXIT_CODES", "PROCESS_NAMES", "Supervisor"]
+__all__ = ["DEFAULT_COMMANDS", "DO_NOT_RESTART_EXIT_CODES", "PROCESS_NAMES", "Supervisor", "SupervisorInstance"]

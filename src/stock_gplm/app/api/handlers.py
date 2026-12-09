@@ -8,10 +8,12 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import math
 from pathlib import Path
 import re
 import secrets
+import time
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
@@ -27,9 +29,11 @@ from ..strategy_library import StrategyConfigError, StrategyLibrary
 from ..supervisor import PROCESS_NAMES
 from .. import strategy_dsl
 from .auth import TokenStore, ensure_users_file, user_role, verify_password
+from .reliability import SingleFlightCache, live_readiness, uptime_availability
 
 
 IST = ZoneInfo("Asia/Kolkata")
+LOGGER = logging.getLogger(__name__)
 JSON_HEADERS = {"Content-Type": "application/json; charset=utf-8"}
 _STOCK_PATH = re.compile(r"^/api/v1/stocks/([^/]+)$")
 _STOCK_BARS_PATH = re.compile(r"^/api/v1/stocks/([^/]+)/bars$")
@@ -80,6 +84,9 @@ class ApiContext:
     pair_attempts: dict[str, list[datetime]] = field(default_factory=dict)
     login_failures: list[datetime] = field(default_factory=list)
     users_path: Path | None = None
+    response_cache: SingleFlightCache = field(default_factory=SingleFlightCache)
+    readiness_probe: Callable[[Any, datetime], Mapping[str, Any]] | None = None
+    uptime_dir: Path | None = None
 
 
 Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
@@ -87,7 +94,12 @@ Response = tuple[int, dict[str, str], bytes | Iterable[bytes]]
 
 def handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     """Dispatch one request mapping without opening a socket."""
-    return _handle(request, context)
+    try:
+        return _handle(request, context)
+    except Exception as exc:  # noqa: BLE001 - the HTTP process must survive every handler failure
+        where = urlsplit(str(request.get("path", "/"))).path
+        LOGGER.exception("API handler failed at %s", where)
+        return _json(500, {"error": str(exc) or type(exc).__name__, "where": where})
 
 
 def _scoped(log: Any, kinds: Iterable[str], **bounds: Any) -> list[Event]:
@@ -144,6 +156,10 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         if method != "GET":
             return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
         return 200, JSON_HEADERS.copy(), _openapi_path().read_bytes()
+    if path == "/api/v1/ping":
+        if method != "GET":
+            return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
+        return _json(200, {"ok": True, "time": datetime.now(timezone.utc).isoformat(), "version": "s67"})
 
     headers = _headers(request)
     if path == "/api/v1/login":
@@ -183,6 +199,11 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
         if method != "GET":
             return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
         return _static_page(f"{path.rsplit('/', 1)[-1]}.html")
+    if path == "/app/reliability.js":
+        if method != "GET":
+            return _json(405, {"error": "method_not_allowed"}, {"Allow": "GET"})
+        target = Path(__file__).parents[1] / "static" / "reliability.js"
+        return 200, {"Content-Type": "text/javascript; charset=utf-8"}, target.read_bytes()
     if method == "POST" and headers.get("origin"):
         expected = context.csrf_tokens.get(str(device_id), "")
         if not expected or not hmac.compare_digest(headers.get("x-csrf-token", ""), expected):
@@ -219,7 +240,8 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     if path == "/api/v1/health":
         return health(context, str(device_id))
     if path == "/api/v1/today":
-        return today(context, query)
+        key = "today?" + parsed.query
+        return context.response_cache.get(key, time.monotonic, lambda: today(context, query))
     if path == "/api/v1/signals":
         return signals(context, query)
     if path == "/api/v1/alerts":
@@ -236,7 +258,7 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     if match:
         return stock(context, match.group(1))
     if path == "/api/v1/strategies":
-        return strategies(context)
+        return context.response_cache.get("strategies?" + parsed.query, time.monotonic, lambda: strategies(context))
     if path == "/api/v1/universe":
         return universe(context)
     if path == "/api/v1/recommendations":
@@ -244,7 +266,7 @@ def _handle(request: Mapping[str, Any], context: ApiContext) -> Response:
     match = _STRATEGY_PATH.fullmatch(path)
     if match:
         return strategy_versions(context, unquote(match.group(1)))
-    if path == "/api/v1/processes":
+    if path in {"/api/v1/processes", "/api/v1/processes/"}:
         return processes(context)
     if path == "/api/v1/why":
         return why(context, query)
@@ -259,12 +281,16 @@ def health(context: ApiContext, current_device_id: str | None = None) -> Respons
     )) + _process_status_events(context.event_log)
     now = _now(context)
     days = _readiness_history(all_events, context.today or now.astimezone(IST).date())
+    readiness = _live_readiness(context, now)
     return _json(200, {
         "status": "ok",
         "last_event_seq": (context.event_log.max_seq() if hasattr(context.event_log, "max_seq")
                            else (all_events[-1].seq if all_events else 0)),
-        "readiness": {"steps": list(_READINESS_STEPS), "days": days},
+        "readiness": {"steps": list(_READINESS_STEPS), "days": days, "live": readiness,
+                      **{key: readiness[key] for key in ("status", "state", "message", "reasons")}},
         "readiness_history": days,
+        "availability": uptime_availability(context.uptime_dir, context.today or now.astimezone(IST).date())
+        if context.uptime_dir is not None else [],
         "storage": _storage_summary(all_events, now),
         "processes": _health_processes(context, all_events, now),
         "collector": _collector_summary(all_events, now),
@@ -450,7 +476,7 @@ def today(context: ApiContext, query: Mapping[str, str]) -> Response:
               and _event_day(_inner(event) or {}, event.created_at) == day]
     return _json(200, {
         "date": day,
-        "readiness": _readiness_summary(readiness_events),
+        "readiness": _live_readiness(context, _now(context)),
         "watchlists": universe,
         "indices": [_index_summary(name, aliases, bars) for name, aliases in (
             ("NIFTY 50", ("NIFTY", "NIFTY50", "NIFTY 50")),
@@ -1147,15 +1173,60 @@ def events(context: ApiContext, query: Mapping[str, str]) -> Response:
         })
     try:
         since = max(0, int(query.get("since", "0")))
+        wait_seconds = min(25.0, max(0.0, float(query.get("wait", "25"))))
     except ValueError:
-        return _json(400, {"error": "since must be an integer"})
+        return _json(400, {"error": "since must be an integer and wait must be a number"})
+
+    deadline = time.monotonic() + wait_seconds
+    selected: list[Event] = []
+    while True:
+        candidates = _scoped(
+            context.event_log, ("signal", "alert", "outcome", "note", "process_status"),
+            seq_min=since + 1, limit=500,
+        )
+        selected = [event for event in candidates if _ui_relevant(event)][:500]
+        if selected or time.monotonic() >= deadline:
+            break
+        time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
 
     def stream() -> Iterator[bytes]:
-        for event in _scoped(context.event_log, _API_EVENT_KINDS, seq_min=since + 1):
-            data = json.dumps(_event(event), ensure_ascii=False, separators=(",", ":"))
+        for event in selected:
+            data = json.dumps(_compact_ui_event(event), ensure_ascii=False, separators=(",", ":"))
             yield f"id: {event.seq}\nevent: {event.kind}\ndata: {data}\n\n".encode("utf-8")
 
     return 200, {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache"}, stream()
+
+
+_UI_NOTE_TYPES = frozenset({
+    "owner_signal_journal", "owner_journal_note", "drift_pause", "drift_alert",
+    "drift_recovery_proposed", "strategy_state", "strategy_alert_setting", "phone_push",
+    "confirmation", "recommendation",
+    "readiness",
+})
+
+
+def _ui_relevant(event: Event) -> bool:
+    if event.kind in {"signal", "alert", "outcome"}:
+        return True
+    if event.kind == "process_status":
+        return bool(event.payload.get("state_changed", True))
+    if event.kind != "note":
+        return False
+    payload = _inner(event)
+    return isinstance(payload, Mapping) and str(payload.get("record_type", "")) in _UI_NOTE_TYPES
+
+
+def _compact_ui_event(event: Event) -> dict[str, Any]:
+    payload = _inner(event)
+    source = {**event.payload, **(dict(payload) if isinstance(payload, Mapping) else {})}
+    row: dict[str, Any] = {"seq": event.seq, "kind": event.kind}
+    symbol = source.get("symbol")
+    strategy = source.get("strategy", source.get("strategy_id"))
+    if symbol:
+        row["symbol"] = symbol
+    if strategy:
+        row["strategy"] = strategy
+    return row
 
 
 def _handle_write(
@@ -2156,6 +2227,19 @@ def _age_seconds(value: Any, now: datetime) -> int | None:
         return max(0, int((now - _parse_time(value)).total_seconds()))
     except (TypeError, ValueError):
         return None
+
+
+def _live_readiness(context: ApiContext, now: datetime) -> dict[str, Any]:
+    probe = context.readiness_probe
+    if probe is not None:
+        result = probe(context.event_log, now)
+    elif not callable(getattr(context.event_log, "process_status_events", None)):
+        # Compatibility for the tiny, immutable handler fixtures; production EventLog
+        # always takes the live-facts path above stored readiness records.
+        result = _readiness_summary(_scoped(context.event_log, ("readiness",)))
+    else:
+        result = live_readiness(context.event_log, now)
+    return dict(result)
 
 
 def _readiness_summary(events: Iterable[Event]) -> dict[str, Any]:

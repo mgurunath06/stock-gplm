@@ -76,6 +76,7 @@
   "paths": {
     "/docs": {"get": {"summary": "Static API documentation", "security": [], "responses": {"200": {"description": "HTML documentation"}}}},
     "/openapi.json": {"get": {"summary": "This OpenAPI contract", "security": [], "responses": {"200": {"description": "OpenAPI JSON"}}}},
+    "/api/v1/ping": {"get": {"summary": "Database-free uptime check", "security": [], "responses": {"200": {"description": "API process is answering"}}}},
     "/app/strategies": {"get": {"summary": "Authenticated self-contained Strategies page", "responses": {"200": {"description": "Strategies HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/app/today": {"get": {"summary": "Authenticated self-contained Today page", "responses": {"200": {"description": "Today HTML"}, "401": {"description": "Unknown or revoked token"}}}},
     "/app/stock": {"get": {"summary": "Authenticated self-contained stock page", "responses": {"200": {"description": "Stock HTML"}, "401": {"description": "Unknown or revoked token"}}}},
