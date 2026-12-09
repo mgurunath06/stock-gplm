@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import datetime, time, timedelta
 import json
+import time as _clock
 import os
 from pathlib import Path
 from typing import Any
@@ -153,14 +154,31 @@ def run_open_paper_trackers(event_log: EventLog) -> int:
     if not alerts:
         return 0
     bars = _by_kind(event_log, ("bar", "bar_correction"), seq_min=min(event.seq for event in alerts))
-    all_events = sorted([*decisions, *bars], key=lambda event: event.seq)
+    # Index bars by symbol ONCE per cycle and enrich each (symbol, timeframe) ONCE: scanning every event for every
+    # open alert was O(alerts x events) and starved the API request threads of the GIL for 30-40 s per cycle.
+    bars_by_symbol: dict[str, list[Event]] = {}
+    for event in sorted(bars, key=lambda item: item.seq):
+        field = "bar" if event.kind == "bar" else "after"
+        payload = event.payload.get(field)
+        if isinstance(payload, Mapping):
+            bars_by_symbol.setdefault(str(payload.get("symbol", payload.get("s", ""))), []).append(event)
+    enriched: dict[tuple[str, str], list[Event]] = {}
     written = 0
-    for alert_event in alerts:
+    for position, alert_event in enumerate(alerts):
         alert = alert_event.payload.get("payload")
         if not isinstance(alert, Mapping):
             continue
+        if position % 10 == 0:
+            _clock.sleep(0.005)  # let request threads run between alerts
         try:
-            view = _PaperView(event_log, all_events, alert_event, str(alert.get("timeframe", "1m")))
+            symbol = str(alert.get("symbol", ""))
+            timeframe = str(alert.get("timeframe", "1m"))
+            cache_key = (symbol, timeframe)
+            if cache_key not in enriched:
+                enriched[cache_key] = _enrich_events(bars_by_symbol.get(symbol, []), alert_event, timeframe)[1:]
+            view = _PaperView.__new__(_PaperView)
+            view.target = event_log
+            view.events = [alert_event, *enriched[cache_key]]
             written += run_paper_tracker(view)  # type: ignore[arg-type]
         except Exception as exc:  # noqa: BLE001 - one bad alert must never take the API down, but never hide it
             PAPER_ERRORS[type(exc).__name__ + ": " + str(exc)[:160]] = PAPER_ERRORS.get(type(exc).__name__ + ": " + str(exc)[:160], 0) + 1
