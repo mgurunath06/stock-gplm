@@ -156,8 +156,11 @@ def run_open_paper_trackers(event_log: EventLog) -> int:
         alert = alert_event.payload.get("payload")
         if not isinstance(alert, Mapping):
             continue
-        view = _PaperView(event_log, all_events, alert_event, str(alert.get("timeframe", "1m")))
-        written += run_paper_tracker(view)  # type: ignore[arg-type]
+        try:
+            view = _PaperView(event_log, all_events, alert_event, str(alert.get("timeframe", "1m")))
+            written += run_paper_tracker(view)  # type: ignore[arg-type]
+        except Exception:  # noqa: BLE001 - one bad alert must never take the API down
+            continue
     return written
 
 
@@ -246,8 +249,8 @@ def _timeframe_minutes(timeframe: str) -> int | None:
         return int(value[:-1])
     if value.endswith("h"):
         return int(value[:-1]) * 60
-    if value.endswith("d"):
-        return None
+    if value.endswith(("d", "w", "mo")):
+        return None  # daily / weekly / monthly lanes: no intraday grouping
     raise ValueError(f"unsupported paper timeframe: {timeframe!r}")
 
 
