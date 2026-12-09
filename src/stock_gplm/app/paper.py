@@ -370,6 +370,8 @@ def _timestamp(value: Any) -> datetime:
 
 
 def _timeframe_delta(value: str) -> timedelta:
+    if value.casefold().endswith("mo"):
+        return timedelta(days=31 * int(value[:-2] or 1))  # monthly lane: one calendar month upper bound
     unit = value[-1:].casefold()
     number = int(value[:-1])
     if unit == "m":
@@ -378,6 +380,8 @@ def _timeframe_delta(value: str) -> timedelta:
         return timedelta(hours=number)
     if unit == "d":
         return timedelta(days=number)
+    if unit == "w":
+        return timedelta(weeks=number)
     raise ValueError(f"unsupported paper timeframe: {value!r}")
 
 
