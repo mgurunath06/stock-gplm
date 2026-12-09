@@ -165,9 +165,10 @@ def lifecycle_rows(signal_events: Iterable[Any], alert_events: Iterable[Any],
         row = signal_row(event)
         key = signal_key(row)
         if key in alerts:
-            row.update(dict(alerts[key]))
+            row.update({k: v for k, v in dict(alerts[key]).items() if v is not None})
         if key in opened:
-            row.update(dict(opened[key]))
+            # never let an entry record's empty stop/target wipe the signal's plan (live R needs the stop)
+            row.update({k: v for k, v in dict(opened[key]).items() if v is not None})
         row["key"] = key
         symbol = str(row.get("symbol", "")).upper().removesuffix("-EQ")
         symbol_bars = bars.get(symbol, [])
