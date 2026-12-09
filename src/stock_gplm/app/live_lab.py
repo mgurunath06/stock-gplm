@@ -452,8 +452,14 @@ def build_frame(bars: list[dict[str, Any]], k: int, day: str) -> pd.DataFrame:
     if df.empty:
         return df
     ts = pd.to_datetime(df["t"])
-    df["session"] = ts.dt.strftime("%Y-%m-%d")
     mos = ts.dt.hour * 60 + ts.dt.minute - (9 * 60 + 15)
+    # Only the 09:15-15:29 continuous session builds candles; pre-open / pre-market / post-close minutes are ignored.
+    in_session = (mos >= 0) & (mos < 375)
+    if not bool(in_session.all()):
+        df, ts, mos = df[in_session].reset_index(drop=True), ts[in_session].reset_index(drop=True), mos[in_session].reset_index(drop=True)
+        if df.empty:
+            return df
+    df["session"] = ts.dt.strftime("%Y-%m-%d")
     df["bucket"] = mos // k
     g = df.groupby(["session", "bucket"], sort=True)
     f = g.agg(open=("o", "first"), high=("h", "max"), low=("l", "min"), close=("c", "last"),

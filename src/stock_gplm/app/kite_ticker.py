@@ -243,6 +243,8 @@ class KiteCandleFeed:
             timer.cancel()
         if row["partial"]:
             return None
+        if not (SESSION_START <= row["minute"].time() < SESSION_END):
+            return None  # ticks outside 09:15-15:29 (pre-market, pre-open, post-close) never become candles
         return {
             "s": row["symbol"], "t": canonical_minute(row["minute"]), "o": row["open"],
             "h": row["high"], "l": row["low"], "c": row["close"], "v": row["volume"],
