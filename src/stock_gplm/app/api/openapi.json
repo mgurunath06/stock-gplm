@@ -1,179 +1,1842 @@
 {
   "openapi": "3.1.0",
-  "info": {"title": "Stock GPLM API", "version": "1.9.0"},
-  "servers": [{"url": "http://127.0.0.1:8766"}],
+  "info": {
+    "title": "Stock GPLM API",
+    "version": "1.9.0"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8766"
+    }
+  ],
   "components": {
     "securitySchemes": {
-      "deviceToken": {"type": "http", "scheme": "bearer", "bearerFormat": "GPLM device token"}
+      "deviceToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "GPLM device token"
+      }
     },
     "schemas": {
-      "Error": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}},
-      "Event": {"type": "object", "required": ["seq", "kind", "created_at", "payload"], "properties": {
-        "seq": {"type": "integer"}, "kind": {"type": "string"}, "created_at": {"type": "string"}, "payload": {"type": "object"}
-      }},
-      "Health": {"type": "object", "required": ["status", "last_event_seq", "readiness", "storage", "processes", "collector", "paired_devices", "current_device_id"], "properties": {
-        "status": {"const": "ok"}, "last_event_seq": {"type": "integer"}, "readiness": {"type": "object"},
-        "storage": {"type": "object"}, "processes": {"type": "array", "items": {"type": "object"}}, "collector": {"type": "object"},
-        "paired_devices": {"type": "array", "items": {"$ref": "#/components/schemas/PairedDevice"}},
-        "current_device_id": {"type": ["string", "null"]}
-      }},
-      "Signals": {"type": "object", "required": ["date", "signals"], "properties": {"date": {"type": "string", "format": "date"}, "signals": {"type": "array", "items": {"type": "object"}}}},
-      "AlertHistory": {"type": "object", "required": ["alerts", "next_cursor", "has_more"], "properties": {
-        "alerts": {"type": "array", "items": {"type": "object", "required": ["seq", "id", "kind", "time", "symbol", "side", "strategy", "timeframe", "shadow", "pushed", "outcome", "net_r"]}},
-        "next_cursor": {"type": ["string", "null"]}, "has_more": {"type": "boolean"}
-      }},
-      "Journal": {"type": "object", "required": ["journal", "weekly_summary"], "properties": {
-        "journal": {"type": "array", "items": {"type": "object", "required": ["signal_id", "symbol", "side", "strategy", "timeframe", "entry_time", "entry", "exit_time", "exit", "net_r", "holding_seconds", "note"]}},
-        "weekly_summary": {"type": "object", "required": ["week_start", "trades", "wins", "win_rate", "average_net_r", "best_net_r", "worst_net_r"]}
-      }},
-      "Universe": {"type": "object", "required": ["date", "symbols"], "properties": {"date": {"type": "string", "format": "date"}, "symbols": {"type": "array", "items": {"type": "string"}}}},
-      "Today": {"type": "object", "required": ["date", "readiness", "watchlists", "indices", "breadth", "sectors", "signals", "decisions", "numbers"], "properties": {
-        "date": {"type": "string", "format": "date"}, "readiness": {"type": "object"}, "watchlists": {"type": "object"},
-        "indices": {"type": "array", "items": {"type": "object"}}, "breadth": {"type": "object"},
-        "sectors": {"type": "array", "items": {"type": "object"}}, "signals": {"type": "array", "items": {"type": "object"}},
-        "decisions": {"type": "array", "items": {"type": "object"}}, "numbers": {"type": "object"}
-      }},
-      "Stock": {"type": "object", "required": ["symbol", "latest_candles", "signals", "fires", "paper_trades"], "properties": {
-        "symbol": {"type": "string"}, "latest_candles": {"type": "array", "items": {"type": "object"}},
-        "signals": {"type": "array", "items": {"type": "object"}}, "fires": {"type": "array", "items": {"type": "object"}},
-        "paper_trades": {"type": "array", "items": {"type": "object"}}
-      }},
-      "StockBars": {"type": "object", "required": ["symbol", "timeframe", "candles", "trust"], "properties": {
-        "symbol": {"type": "string"}, "timeframe": {"type": "string"}, "trust": {"type": "object"},
-        "candles": {"type": "array", "items": {"type": "object", "required": ["time", "open", "high", "low", "close", "volume", "ema13", "ema20", "ema200"]}}
-      }},
-      "StockFires": {"type": "object", "required": ["symbol", "fires", "open_plan", "timeline"], "properties": {
-        "symbol": {"type": "string"}, "fires": {"type": "array", "items": {"type": "object"}},
-        "open_plan": {"type": ["object", "null"]}, "timeline": {"type": "array", "items": {"type": "object"}}
-      }},
-      "Strategies": {"type": "object", "required": ["strategies"], "properties": {"strategies": {"type": "array", "items": {"type": "object", "required": ["id", "state", "version", "last_transition", "drift_alerts_muted", "paper"]}}}},
-      "StrategyVersion": {"type": "object", "required": ["id", "version", "definition_sha256", "state", "definition"], "properties": {
-        "id": {"type": "string"}, "version": {"type": "integer", "minimum": 1}, "definition_sha256": {"type": "string"},
-        "state": {"enum": ["Draft", "Backtested", "Shadow", "Active", "Paused", "Retired"]},
-        "last_transition": {"type": ["object", "null"]}, "definition": {"type": "object"}
-      }},
-      "Processes": {"type": "object", "required": ["processes", "oracle_readiness"], "properties": {"processes": {"type": "array", "items": {"type": "object"}}, "oracle_readiness": {"type": ["object", "null"]}}},
-      "Why": {"type": "object", "required": ["ok", "trace", "first_failing_condition"], "properties": {"ok": {"const": true}, "trace": {"type": "object"}, "first_failing_condition": {}}},
-      "Confirmation": {"type": "object", "required": ["confirmation_id", "action", "args", "requested_by", "created", "expires"], "properties": {
-        "confirmation_id": {"type": "string"}, "action": {"type": "string"}, "args": {"type": "object"},
-        "requested_by": {"type": "string"}, "created": {"type": "string", "format": "date-time"},
-        "expires": {"type": "string", "format": "date-time"}
-      }},
-      "PairedDevice": {"type": "object", "required": ["id", "name", "created", "revoked"], "properties": {
-        "id": {"type": "string"}, "name": {"type": "string"}, "created": {"type": "string", "format": "date-time"},
-        "last_seen": {"type": ["string", "null"], "format": "date-time"}, "revoked": {"type": "boolean"}
-      }},
-      "Recommendation": {"type": "object", "required": ["strategy_id", "version", "source_stage", "badge", "target_state", "reasons", "evidence"], "properties": {
-        "strategy_id": {"type": "string"}, "version": {"type": "integer", "minimum": 1},
-        "source_stage": {"enum": ["Draft", "Backtested", "Shadow", "Active", "Paused", "Retired"]},
-        "badge": {"enum": ["Promote", "Keep", "Pause", "Retire"]},
-        "target_state": {"type": ["string", "null"]},
-        "reasons": {"type": "array", "items": {"type": "string"}}, "evidence": {"type": "object"}
-      }}
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "required": [
+          "seq",
+          "kind",
+          "created_at",
+          "payload"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object"
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status",
+          "last_event_seq",
+          "readiness",
+          "storage",
+          "processes",
+          "collector",
+          "paired_devices",
+          "current_device_id"
+        ],
+        "properties": {
+          "status": {
+            "const": "ok"
+          },
+          "last_event_seq": {
+            "type": "integer"
+          },
+          "readiness": {
+            "type": "object"
+          },
+          "storage": {
+            "type": "object"
+          },
+          "processes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "collector": {
+            "type": "object"
+          },
+          "paired_devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PairedDevice"
+            }
+          },
+          "current_device_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Signals": {
+        "type": "object",
+        "required": [
+          "date",
+          "signals"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "AlertHistory": {
+        "type": "object",
+        "required": [
+          "alerts",
+          "next_cursor",
+          "has_more"
+        ],
+        "properties": {
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "seq",
+                "id",
+                "kind",
+                "time",
+                "symbol",
+                "side",
+                "strategy",
+                "timeframe",
+                "shadow",
+                "pushed",
+                "outcome",
+                "net_r"
+              ]
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Journal": {
+        "type": "object",
+        "required": [
+          "journal",
+          "weekly_summary"
+        ],
+        "properties": {
+          "journal": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "signal_id",
+                "symbol",
+                "side",
+                "strategy",
+                "timeframe",
+                "entry_time",
+                "entry",
+                "exit_time",
+                "exit",
+                "net_r",
+                "holding_seconds",
+                "note"
+              ]
+            }
+          },
+          "weekly_summary": {
+            "type": "object",
+            "required": [
+              "week_start",
+              "trades",
+              "wins",
+              "win_rate",
+              "average_net_r",
+              "best_net_r",
+              "worst_net_r"
+            ]
+          }
+        }
+      },
+      "Universe": {
+        "type": "object",
+        "required": [
+          "date",
+          "symbols"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "symbols": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Today": {
+        "type": "object",
+        "required": [
+          "date",
+          "readiness",
+          "watchlists",
+          "indices",
+          "vix",
+          "breadth",
+          "sectors",
+          "signals",
+          "signal_view",
+          "scoreboard",
+          "decisions",
+          "numbers"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date"
+          },
+          "readiness": {
+            "type": "object"
+          },
+          "watchlists": {
+            "type": "object"
+          },
+          "indices": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "vix": {
+            "type": "object"
+          },
+          "breadth": {
+            "type": "object"
+          },
+          "sectors": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "signal_view": {
+            "enum": [
+              "focus",
+              "all"
+            ]
+          },
+          "scoreboard": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "numbers": {
+            "type": "object"
+          }
+        }
+      },
+      "Stock": {
+        "type": "object",
+        "required": [
+          "symbol",
+          "latest_candles",
+          "signals",
+          "fires",
+          "paper_trades"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "latest_candles": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "fires": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "paper_trades": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "StockBars": {
+        "type": "object",
+        "required": [
+          "symbol",
+          "timeframe",
+          "candles",
+          "trust"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "timeframe": {
+            "type": "string"
+          },
+          "trust": {
+            "type": "object"
+          },
+          "candles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "time",
+                "open",
+                "high",
+                "low",
+                "close",
+                "volume",
+                "ema13",
+                "ema20",
+                "ema200"
+              ]
+            }
+          }
+        }
+      },
+      "StockFires": {
+        "type": "object",
+        "required": [
+          "symbol",
+          "fires",
+          "open_plan",
+          "timeline"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "fires": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "today_fires": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "open_plan": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "timeline": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "Strategies": {
+        "type": "object",
+        "required": [
+          "strategies"
+        ],
+        "properties": {
+          "strategies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "state",
+                "version",
+                "last_transition",
+                "drift_alerts_muted",
+                "paper"
+              ]
+            }
+          }
+        }
+      },
+      "StrategyVersion": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "definition_sha256",
+          "state",
+          "definition"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "definition_sha256": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "Draft",
+              "Backtested",
+              "Shadow",
+              "Active",
+              "Paused",
+              "Retired"
+            ]
+          },
+          "last_transition": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "definition": {
+            "type": "object"
+          }
+        }
+      },
+      "Processes": {
+        "type": "object",
+        "required": [
+          "processes",
+          "oracle_readiness"
+        ],
+        "properties": {
+          "processes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "oracle_readiness": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "Why": {
+        "type": "object",
+        "required": [
+          "ok",
+          "trace",
+          "first_failing_condition"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "trace": {
+            "type": "object"
+          },
+          "first_failing_condition": {}
+        }
+      },
+      "Confirmation": {
+        "type": "object",
+        "required": [
+          "confirmation_id",
+          "action",
+          "args",
+          "requested_by",
+          "created",
+          "expires"
+        ],
+        "properties": {
+          "confirmation_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          },
+          "requested_by": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PairedDevice": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created",
+          "revoked"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_seen": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "revoked": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Recommendation": {
+        "type": "object",
+        "required": [
+          "strategy_id",
+          "version",
+          "source_stage",
+          "badge",
+          "target_state",
+          "reasons",
+          "evidence"
+        ],
+        "properties": {
+          "strategy_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source_stage": {
+            "enum": [
+              "Draft",
+              "Backtested",
+              "Shadow",
+              "Active",
+              "Paused",
+              "Retired"
+            ]
+          },
+          "badge": {
+            "enum": [
+              "Promote",
+              "Keep",
+              "Pause",
+              "Retire"
+            ]
+          },
+          "target_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence": {
+            "type": "object"
+          }
+        }
+      }
     }
   },
-  "security": [{"deviceToken": []}],
+  "security": [
+    {
+      "deviceToken": []
+    }
+  ],
   "paths": {
-    "/docs": {"get": {"summary": "Static API documentation", "security": [], "responses": {"200": {"description": "HTML documentation"}}}},
-    "/openapi.json": {"get": {"summary": "This OpenAPI contract", "security": [], "responses": {"200": {"description": "OpenAPI JSON"}}}},
-    "/api/v1/ping": {"get": {"summary": "Database-free uptime check", "security": [], "responses": {"200": {"description": "API process is answering"}}}},
-    "/app/strategies": {"get": {"summary": "Authenticated self-contained Strategies page", "responses": {"200": {"description": "Strategies HTML"}, "401": {"description": "Unknown or revoked token"}}}},
-    "/app/today": {"get": {"summary": "Authenticated self-contained Today page", "responses": {"200": {"description": "Today HTML"}, "401": {"description": "Unknown or revoked token"}}}},
-    "/app/stock": {"get": {"summary": "Authenticated self-contained stock page", "responses": {"200": {"description": "Stock HTML"}, "401": {"description": "Unknown or revoked token"}}}},
-    "/app/health": {"get": {"summary": "Authenticated self-contained system health page", "responses": {"200": {"description": "Health HTML"}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/pair": {"post": {"summary": "Exchange a single-use pairing code for a device token", "security": [], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["code", "device_name"], "properties": {"code": {"type": "string"}, "device_name": {"type": "string"}}}}}}, "responses": {"201": {"description": "Token returned once; only its hash is stored"}, "401": {"description": "Wrong, expired, or already-used code"}, "429": {"description": "At most five attempts per minute"}}}},
-    "/api/v1/pairing-code": {"post": {"summary": "Create a ten-minute single-use phone pairing code and QR payload", "responses": {"201": {"description": "Pairing code and QR JSON"}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/devices": {"get": {"summary": "List paired devices and last-seen times", "responses": {"200": {"description": "Paired devices", "content": {"application/json": {"schema": {"type": "object", "properties": {"devices": {"type": "array", "items": {"$ref": "#/components/schemas/PairedDevice"}}}}}}}}}},
-    "/api/v1/devices/{id}/revoke": {"post": {"summary": "Request confirmation to revoke a paired device", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"202": {"description": "Confirmation requested"}, "404": {"description": "Unknown device"}}}},
-    "/api/v1/health": {"get": {"summary": "Local readiness history, storage, processes and Oracle collector health", "responses": {"200": {"description": "Healthy", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/today": {"get": {"summary": "Local-only Today dashboard data", "parameters": [
-      {"name": "watchlist", "in": "query", "schema": {"enum": ["nifty200", "nifty50", "my", "fno"], "default": "nifty200"}},
-      {"name": "symbols", "in": "query", "schema": {"type": "string"}},
-      {"name": "timeframes", "in": "query", "schema": {"type": "string"}},
-      {"name": "sides", "in": "query", "schema": {"type": "string"}}
-    ], "responses": {"200": {"description": "Today dashboard snapshot", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Today"}}}}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/signals": {"get": {"summary": "Today's signals", "parameters": [
-      {"name": "tf", "in": "query", "schema": {"type": "string"}},
-      {"name": "side", "in": "query", "schema": {"type": "string"}},
-      {"name": "strategy", "in": "query", "schema": {"type": "string"}},
-      {"name": "state", "in": "query", "schema": {"type": "string"}}
-    ], "responses": {"200": {"description": "Filtered signals", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Signals"}}}}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/alerts": {"get": {"summary": "Newest-first pushed alert and Shadow-fire history", "parameters": [
-      {"name": "kind", "in": "query", "schema": {"enum": ["signal", "drift", "system"]}},
-      {"name": "strategy", "in": "query", "schema": {"type": "string"}},
-      {"name": "symbol", "in": "query", "schema": {"type": "string"}},
-      {"name": "from", "in": "query", "schema": {"type": "string", "format": "date"}},
-      {"name": "to", "in": "query", "schema": {"type": "string", "format": "date"}},
-      {"name": "cursor", "in": "query", "schema": {"type": "integer"}},
-      {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}}
-    ], "responses": {"200": {"description": "Paged alert history", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AlertHistory"}}}}, "400": {"description": "Invalid cursor or limit"}}}},
-    "/api/v1/journal": {"get": {"summary": "Owner-Taken trades with local paper outcomes and weekly summary", "responses": {"200": {"description": "Trade journal", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Journal"}}}}}}},
-    "/api/v1/journal/{signal_id}/note": {"post": {"summary": "Request confirmation to add or edit an owner journal note", "parameters": [
-      {"name": "signal_id", "in": "path", "required": true, "schema": {"type": "string"}},
-      {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string"}}
-    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["note"], "properties": {"note": {"type": "string", "maxLength": 2000}}}}}}, "responses": {"202": {"description": "Two-minute confirmation requested"}, "404": {"description": "Taken trade not found"}}}},
-    "/api/v1/universe": {"get": {"summary": "Configured local live-universe symbols", "responses": {"200": {"description": "Live universe", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Universe"}}}}, "401": {"description": "Unknown or revoked token"}, "503": {"description": "Configured universe unavailable"}}}},
-    "/api/v1/stocks/{symbol}": {"get": {"summary": "Stock candles, signals, fires, and paper trades", "parameters": [
-      {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}}
-    ], "responses": {"200": {"description": "Stock detail", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Stock"}}}}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/stocks/{symbol}/bars": {"get": {"summary": "Local corrected candles with shared-engine EMAs", "parameters": [
-      {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}},
-      {"name": "tf", "in": "query", "required": true, "schema": {"type": "string"}}
-    ], "responses": {"200": {"description": "Chart candles", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StockBars"}}}}, "404": {"description": "Unknown symbol"}}}},
-    "/api/v1/stocks/{symbol}/fires": {"get": {"summary": "Every Active and Shadow fire with paper net R", "parameters": [
-      {"name": "symbol", "in": "path", "required": true, "schema": {"type": "string"}}
-    ], "responses": {"200": {"description": "Stock fires", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StockFires"}}}}, "404": {"description": "Unknown symbol"}}}},
-    "/api/v1/strategies": {
-      "get": {"summary": "Strategy lifecycle, drift, and paper summary", "responses": {"200": {"description": "Strategy list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Strategies"}}}}, "401": {"description": "Unknown or revoked token"}}},
-      "post": {"summary": "Create immutable strategy version 1 in Draft", "parameters": [{"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}}}, "responses": {"201": {"description": "Draft strategy created"}, "400": {"description": "Invalid strategy"}, "401": {"description": "Unknown or revoked token"}}}
+    "/docs": {
+      "get": {
+        "summary": "Static API documentation",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "HTML documentation"
+          }
+        }
+      }
     },
-    "/api/v1/strategies/{id}": {"get": {"summary": "All immutable versions and lifecycle state of one strategy", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Strategy versions"}, "404": {"description": "Unknown strategy"}}}},
-    "/api/v1/strategies/{id}/versions": {"post": {"summary": "Create the next immutable Draft version", "parameters": [
-      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
-      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["changes"], "properties": {"changes": {"type": "object"}}, "additionalProperties": false}}}}, "responses": {"201": {"description": "Draft version created"}, "400": {"description": "Invalid change"}, "404": {"description": "Unknown strategy"}}}},
-    "/api/v1/processes": {"get": {"summary": "Supervisor processes and Oracle readiness", "responses": {"200": {"description": "Process list", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Processes"}}}}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/why": {"get": {"summary": "Stored trace for a fired signal", "parameters": [
-      {"name": "symbol", "in": "query", "required": true, "schema": {"type": "string"}},
-      {"name": "tf", "in": "query", "required": true, "schema": {"type": "string"}},
-      {"name": "strategy", "in": "query", "required": true, "schema": {"type": "string"}},
-      {"name": "bar", "in": "query", "schema": {"type": "string"}}
-    ], "responses": {"200": {"description": "Decision trace", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Why"}}}}, "400": {"description": "Missing query"}, "404": {"description": "Trace not found"}}}},
-    "/api/v1/events": {"get": {"summary": "Server-Sent Events after a ledger sequence", "parameters": [
-      {"name": "since", "in": "query", "schema": {"type": "integer", "minimum": 0, "default": 0}},
-      {"name": "page", "in": "query", "description": "Enables newest-first JSON paging", "schema": {"type": "integer", "minimum": 1}},
-      {"name": "page_size", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}},
-      {"name": "kind", "in": "query", "schema": {"type": "string"}}
-    ], "responses": {"200": {"description": "SSE stream, or paged JSON when page, page_size or kind is supplied", "content": {"text/event-stream": {"schema": {"type": "string"}}, "application/json": {"schema": {"type": "object"}}}}, "400": {"description": "Invalid sequence or page"}}}},
-    "/api/v1/csrf": {"get": {"summary": "Issue a CSRF token for this authenticated device session", "responses": {"200": {"description": "CSRF token"}}}},
-    "/api/v1/confirmations": {"get": {"summary": "List unexpired pending confirmations", "responses": {"200": {"description": "Pending confirmations"}}}},
-    "/api/v1/recommendations": {"get": {"summary": "One evidence-based lifecycle badge per strategy", "responses": {"200": {"description": "Recommendations", "content": {"application/json": {"schema": {"type": "object", "required": ["recommendations"], "properties": {"recommendations": {"type": "array", "items": {"$ref": "#/components/schemas/Recommendation"}}}}}}}, "401": {"description": "Unknown or revoked token"}}}},
-    "/api/v1/recommendations/{id}/apply": {"post": {"summary": "Request confirmation to apply a lifecycle recommendation", "parameters": [
-      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
-      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["reason"], "properties": {"reason": {"type": "string", "minLength": 3}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Recommendation does not change state or reason is missing or too short"}, "404": {"description": "No recommendation"}}}},
-    "/api/v1/confirmations/{id}/confirm": {"post": {"summary": "Execute one pending confirmation", "parameters": [
-      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
-      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "responses": {"200": {"description": "Executed"}, "400": {"description": "Rejected by domain rule"}, "410": {"description": "Expired or already used"}}}},
-    "/api/v1/strategies/{id}/state": {"post": {"summary": "Request a confirmed strategy state transition", "parameters": [
-      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
-      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["to_state", "reason"], "properties": {"to_state": {"type": "string"}, "reason": {"type": "string", "minLength": 3}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Reason is too short"}}}},
-    "/api/v1/strategies/{id}/alerts": {"post": {"summary": "Request a confirmed per-strategy push-alert change; enable is Active-only", "parameters": [
-      {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
-      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["enabled", "reason"], "properties": {"enabled": {"type": "boolean"}, "reason": {"type": "string", "minLength": 3}}}}}}, "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Invalid request or non-Active enable refused"}}}},
-    "/api/v1/signals/{key}/took": {"post": {"summary": "Record once that the owner took a signal", "responses": {"200": {"description": "Recorded or already recorded"}}}},
-    "/api/v1/signals/{key}/skip": {"post": {"summary": "Record once that the owner skipped a signal", "responses": {"200": {"description": "Recorded or already recorded"}}}},
-    "/api/v1/signals/{key}/taken": {"post": {"summary": "Request confirmation for the Android Taken action", "responses": {"202": {"description": "Confirmation requested"}}}},
-    "/api/v1/drift/{decision_id}/resume": {"post": {"summary": "Request confirmation to resume after a drift recovery proposal", "responses": {"202": {"description": "Confirmation requested"}}}},
-    "/api/v1/drift/{decision_id}/keep-paused": {"post": {"summary": "Request confirmation to keep a drift decision paused", "responses": {"202": {"description": "Confirmation requested"}}}},
-    "/api/v1/drift/{strategy}/{version}/approve-recovery": {"post": {"summary": "Request confirmed drift recovery approval", "responses": {"202": {"description": "Confirmation requested"}}}},
-    "/api/v1/processes/{name}/{action}": {"post": {"summary": "Request confirmed supervisor start, stop, or restart", "parameters": [
-      {"name": "name", "in": "path", "required": true, "schema": {"enum": ["receiver", "engine", "api", "research"]}},
-      {"name": "action", "in": "path", "required": true, "schema": {"enum": ["start", "stop", "restart"]}},
-      {"name": "Idempotency-Key", "in": "header", "schema": {"type": "string"}}
-    ], "responses": {"202": {"description": "Confirmation requested"}, "400": {"description": "Unknown process refused"}}}}
+    "/openapi.json": {
+      "get": {
+        "summary": "This OpenAPI contract",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OpenAPI JSON"
+          }
+        }
+      }
+    },
+    "/api/v1/ping": {
+      "get": {
+        "summary": "Database-free uptime check",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "API process is answering"
+          }
+        }
+      }
+    },
+    "/app/strategies": {
+      "get": {
+        "summary": "Authenticated self-contained Strategies page",
+        "responses": {
+          "200": {
+            "description": "Strategies HTML"
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/app/today": {
+      "get": {
+        "summary": "Authenticated self-contained Today page",
+        "responses": {
+          "200": {
+            "description": "Today HTML"
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/app/stock": {
+      "get": {
+        "summary": "Authenticated self-contained stock page",
+        "responses": {
+          "200": {
+            "description": "Stock HTML"
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/app/health": {
+      "get": {
+        "summary": "Authenticated self-contained system health page",
+        "responses": {
+          "200": {
+            "description": "Health HTML"
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/pair": {
+      "post": {
+        "summary": "Exchange a single-use pairing code for a device token",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code",
+                  "device_name"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "device_name": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Token returned once; only its hash is stored"
+          },
+          "401": {
+            "description": "Wrong, expired, or already-used code"
+          },
+          "429": {
+            "description": "At most five attempts per minute"
+          }
+        }
+      }
+    },
+    "/api/v1/pairing-code": {
+      "post": {
+        "summary": "Create a ten-minute single-use phone pairing code and QR payload",
+        "responses": {
+          "201": {
+            "description": "Pairing code and QR JSON"
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "summary": "List paired devices and last-seen times",
+        "responses": {
+          "200": {
+            "description": "Paired devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "devices": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PairedDevice"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}/revoke": {
+      "post": {
+        "summary": "Request confirmation to revoke a paired device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          },
+          "404": {
+            "description": "Unknown device"
+          }
+        }
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "summary": "Local readiness history, storage, processes and Oracle collector health",
+        "responses": {
+          "200": {
+            "description": "Healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/today": {
+      "get": {
+        "summary": "Local-only Today dashboard data",
+        "parameters": [
+          {
+            "name": "watchlist",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "nifty200",
+                "nifty50",
+                "my",
+                "fno"
+              ],
+              "default": "nifty200"
+            }
+          },
+          {
+            "name": "symbols",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "timeframes",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sides",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "focus",
+                "all"
+              ],
+              "default": "focus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Today dashboard snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Today"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/signals": {
+      "get": {
+        "summary": "Today's signals",
+        "parameters": [
+          {
+            "name": "tf",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "side",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "strategy",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Filtered signals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Signals"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/alerts": {
+      "get": {
+        "summary": "Newest-first pushed alert and Shadow-fire history",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "signal",
+                "drift",
+                "system"
+              ]
+            }
+          },
+          {
+            "name": "strategy",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "symbol",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paged alert history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor or limit"
+          }
+        }
+      }
+    },
+    "/api/v1/journal": {
+      "get": {
+        "summary": "Owner-Taken trades with local paper outcomes and weekly summary",
+        "responses": {
+          "200": {
+            "description": "Trade journal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Journal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/journal/{signal_id}/note": {
+      "post": {
+        "summary": "Request confirmation to add or edit an owner journal note",
+        "parameters": [
+          {
+            "name": "signal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "note"
+                ],
+                "properties": {
+                  "note": {
+                    "type": "string",
+                    "maxLength": 2000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Two-minute confirmation requested"
+          },
+          "404": {
+            "description": "Taken trade not found"
+          }
+        }
+      }
+    },
+    "/api/v1/universe": {
+      "get": {
+        "summary": "Configured local live-universe symbols",
+        "responses": {
+          "200": {
+            "description": "Live universe",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Universe"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          },
+          "503": {
+            "description": "Configured universe unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/stocks/{symbol}": {
+      "get": {
+        "summary": "Stock candles, signals, fires, and paper trades",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stock detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stock"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/stocks/{symbol}/bars": {
+      "get": {
+        "summary": "Local corrected candles with shared-engine EMAs",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tf",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chart candles",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockBars"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown symbol"
+          }
+        }
+      }
+    },
+    "/api/v1/stocks/{symbol}/fires": {
+      "get": {
+        "summary": "Every Active and Shadow fire with paper net R",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stock fires",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockFires"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown symbol"
+          }
+        }
+      }
+    },
+    "/api/v1/strategies": {
+      "get": {
+        "summary": "Strategy lifecycle, drift, and paper summary",
+        "responses": {
+          "200": {
+            "description": "Strategy list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Strategies"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create immutable strategy version 1 in Draft",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Draft strategy created"
+          },
+          "400": {
+            "description": "Invalid strategy"
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/strategies/{id}": {
+      "get": {
+        "summary": "All immutable versions and lifecycle state of one strategy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Strategy versions"
+          },
+          "404": {
+            "description": "Unknown strategy"
+          }
+        }
+      }
+    },
+    "/api/v1/strategies/{id}/versions": {
+      "post": {
+        "summary": "Create the next immutable Draft version",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "changes"
+                ],
+                "properties": {
+                  "changes": {
+                    "type": "object"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Draft version created"
+          },
+          "400": {
+            "description": "Invalid change"
+          },
+          "404": {
+            "description": "Unknown strategy"
+          }
+        }
+      }
+    },
+    "/api/v1/processes": {
+      "get": {
+        "summary": "Supervisor processes and Oracle readiness",
+        "responses": {
+          "200": {
+            "description": "Process list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Processes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/why": {
+      "get": {
+        "summary": "Stored trace for a fired signal",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tf",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "strategy",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "bar",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Decision trace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Why"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing query"
+          },
+          "404": {
+            "description": "Trace not found"
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "summary": "Server-Sent Events after a ledger sequence",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Enables newest-first JSON paging",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream, or paged JSON when page, page_size or kind is supplied",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid sequence or page"
+          }
+        }
+      }
+    },
+    "/api/v1/csrf": {
+      "get": {
+        "summary": "Issue a CSRF token for this authenticated device session",
+        "responses": {
+          "200": {
+            "description": "CSRF token"
+          }
+        }
+      }
+    },
+    "/api/v1/confirmations": {
+      "get": {
+        "summary": "List unexpired pending confirmations",
+        "responses": {
+          "200": {
+            "description": "Pending confirmations"
+          }
+        }
+      }
+    },
+    "/api/v1/recommendations": {
+      "get": {
+        "summary": "One evidence-based lifecycle badge per strategy",
+        "responses": {
+          "200": {
+            "description": "Recommendations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "recommendations"
+                  ],
+                  "properties": {
+                    "recommendations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Recommendation"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown or revoked token"
+          }
+        }
+      }
+    },
+    "/api/v1/recommendations/{id}/apply": {
+      "post": {
+        "summary": "Request confirmation to apply a lifecycle recommendation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          },
+          "400": {
+            "description": "Recommendation does not change state or reason is missing or too short"
+          },
+          "404": {
+            "description": "No recommendation"
+          }
+        }
+      }
+    },
+    "/api/v1/confirmations/{id}/confirm": {
+      "post": {
+        "summary": "Execute one pending confirmation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Executed"
+          },
+          "400": {
+            "description": "Rejected by domain rule"
+          },
+          "410": {
+            "description": "Expired or already used"
+          }
+        }
+      }
+    },
+    "/api/v1/strategies/{id}/state": {
+      "post": {
+        "summary": "Request a confirmed strategy state transition",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "to_state",
+                  "reason"
+                ],
+                "properties": {
+                  "to_state": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          },
+          "400": {
+            "description": "Reason is too short"
+          }
+        }
+      }
+    },
+    "/api/v1/strategies/{id}/alerts": {
+      "post": {
+        "summary": "Request a confirmed per-strategy push-alert change; enable is Active-only",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "enabled",
+                  "reason"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          },
+          "400": {
+            "description": "Invalid request or non-Active enable refused"
+          }
+        }
+      }
+    },
+    "/api/v1/signals/{key}/took": {
+      "post": {
+        "summary": "Record once that the owner took a signal",
+        "responses": {
+          "200": {
+            "description": "Recorded or already recorded"
+          }
+        }
+      }
+    },
+    "/api/v1/signals/{key}/skip": {
+      "post": {
+        "summary": "Record once that the owner skipped a signal",
+        "responses": {
+          "200": {
+            "description": "Recorded or already recorded"
+          }
+        }
+      }
+    },
+    "/api/v1/signals/{key}/taken": {
+      "post": {
+        "summary": "Request confirmation for the Android Taken action",
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          }
+        }
+      }
+    },
+    "/api/v1/drift/{decision_id}/resume": {
+      "post": {
+        "summary": "Request confirmation to resume after a drift recovery proposal",
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          }
+        }
+      }
+    },
+    "/api/v1/drift/{decision_id}/keep-paused": {
+      "post": {
+        "summary": "Request confirmation to keep a drift decision paused",
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          }
+        }
+      }
+    },
+    "/api/v1/drift/{strategy}/{version}/approve-recovery": {
+      "post": {
+        "summary": "Request confirmed drift recovery approval",
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          }
+        }
+      }
+    },
+    "/api/v1/processes/{name}/{action}": {
+      "post": {
+        "summary": "Request confirmed supervisor start, stop, or restart",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "receiver",
+                "engine",
+                "api",
+                "research"
+              ]
+            }
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "start",
+                "stop",
+                "restart"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Confirmation requested"
+          },
+          "400": {
+            "description": "Unknown process refused"
+          }
+        }
+      }
+    }
   }
 }
