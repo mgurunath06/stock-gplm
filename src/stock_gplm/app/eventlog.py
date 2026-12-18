@@ -821,7 +821,7 @@ class ThreadLocalEventLog:
     _WRITE_METHODS = frozenset({
         "append_bar", "append_signal", "append_trace", "append_outcome", "append_trade_open", "append_note",
         "append_alert", "set_process_status", "record_gap", "refresh_gaps",
-        "mark_reconciliation_done", "mark_symbol_reconciliation_done", "compact",
+        "mark_reconciliation_done", "mark_symbol_reconciliation_done", "compact", "_append_event",
     })
 
     def __init__(self, writer: EventLog, *, busy_timeout_ms: int = 1_000) -> None:
